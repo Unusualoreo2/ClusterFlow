@@ -26,11 +26,11 @@ ClusterFlow (renamed from **HPCFlow** on 25 Nov 2026) analyses Slurm job account
 
 | Item | State |
 |---|---|
-| Version | v0.37, **863 tests, all passing** (4 skip by design) |
+| Version | v0.38, **905 tests passing** (14 skip; the 2 speed tests in `tests/test_performance.py` fail only on the slower Linux laptop, as they did before v0.38) |
 | Repository | `C:\Users\Owner\Documents\Computer Science\ClusterFlow\MVP` (v0.14-v0.19 were built in the old `HPCFlow\MVP` copy: run `git pull` in ClusterFlow\MVP before using it) |
 | Backup | Private GitHub repo `Unusualoreo2/ClusterFlow`; **every commit auto-pushes** (post-commit hook, log `.git/autopush.log`) |
 | GitHub CLI | Portable build at `%LOCALAPPDATA%\Programs\gh-portable\bin\gh.exe`, signed in as `Unusualoreo2` (Windows admin install not possible) |
-| Live cluster | **Never run on one yet** |
+| Live cluster | **First live run on Kelvin2, 29 Nov 2026** (section 10): pilot 6/6 PASS; 3 bugs fixed, MPI built, `--fix-script` and `--live` added; all uncommitted |
 | Rename | Complete everywhere: code, docs, output, local folder and GitHub repo (25 Nov 2026) |
 
 ## 3. How the work is done (the user's rules)
@@ -86,6 +86,7 @@ ClusterFlow (renamed from **HPCFlow** on 25 Nov 2026) analyses Slurm job account
 | v0.35 | Typical-job advice uses only runs that measured the figure: CPU, memory and time advice each need >= 3 measured runs, and "Across N runs" cites that measured count (before: all runs, even if only one had MaxRSS); profiles gain `measured`. Spec `tests/test_profile_evidence.py`. Built by Qwen first try |
 | v0.36 | Job outcomes: `analysis.summarize_outcomes` -> summary `outcomes` (completed, failed, cancelled, out of memory, timed out, ended by system, other) and `top_exit_codes` (top 3 non-zero exit codes of FAILED jobs); report lines "Job outcomes:" and "Failed exit codes:"; `exit_code` per job; export command now asks for `...,State,ExitCode,Submit,...`. Spec `tests/test_outcomes.py`. Built by Qwen first try |
 | v0.37 | Centre settings: `--config FILE` (key = value lines) sets `min_runs` (typical-job advice), `memory_margin` (per-job and array --mem advice, default 1.25) and `memory_confidence_share` (default 0.5); `analysis.load_settings` / `apply_settings` / `SETTINGS`; report line "Centre settings:" lists overrides. Per-user reports from `--split-by-user` use the settings but do not print the line. Spec `tests/test_settings.py`. Qwen's code was right on attempt 1; both attempts were marked failed only by the 20k-job speed test (see section 9 note) |
+| v0.38 | First live Kelvin2 run (29-30 Nov 2026, laptop session, built without Qwen): 3 live bugs fixed (header-only export, memory >100% on finished jobs, timed-out jobs losing CPU time), MPI / multi-node jobs (mpirun and srun), `--fix-script` (CLI and web), `--live`, faster `parse_duration`. Details: section 10 |
 
 **Real-data results (IN2P3, Zenodo 18668107, CC-BY 4.0, not stored in the repo):** 69% average CPU efficiency, 33% memory efficiency, 5.07M wasted core-hours, 15,071 out-of-memory jobs in one month.
 
@@ -143,4 +144,26 @@ Architect writes the spec test, Qwen builds via `tools/qwen/qwen-task.sh`, one s
 | ~~v0.35~~ done | **Evidence on typical-job advice:** "from N runs, p95 memory X GB, requested Y GB". | Support staff need to justify each change to a researcher. |
 | ~~v0.36~~ done | **Failure breakdown:** count of FAILED / CANCELLED / OUT_OF_MEMORY / TIMEOUT / system-ended jobs, with the most common non-zero exit codes for FAILED (ExitCode column, added to the export command), in the summary and report. | Support staff triage failed jobs first. |
 | ~~v0.37~~ done | **Centre settings file** (`--config FILE`, simple key = value): memory safety margin, min runs for typical-job advice, low-confidence share; active settings printed in the report. | Centres differ; defaults stay as now. |
-| blocked | **MPI memory** (MaxRSSTask / TRESUsageInTot; never sum per-task peaks). | Needs a real MPI job on Kelvin2. |
+| ~~next~~ built 29 Nov (uncommitted) | **MPI / multi-node jobs** (section 10). | Real Kelvin2 data `data/kelvin2/mpi_sacct.txt`, `mpi_srun_sacct.txt`; tests `tests/test_mpi_kelvin2.py`. |
+
+## 10. First live run on Kelvin2 (29 Nov 2026, laptop session)
+
+Run from the Linux laptop, not the Windows PC: Qwen was not available, so the architect built these fixes directly. **Nothing is committed**: commit with `bash tools/safe-commit.sh` after review. Patch copy: `~/clusterflow-tests/clusterflow-fixes-2026-11-29.patch` on the laptop.
+
+- **Pilot kit (`pilot/`):** 6/6 PASS on v0.37 and on the patched bundle. All work ran as Slurm jobs (analysis too, via a dependent job), not on the login node. Kelvin2: default partition `k2-hipri` (3 h), compute-node Python 3.6.
+- **Live test suite (outside the repo):** laptop command `clusterflow-test [--bundle FILE]` submits 9 sample jobs (incl. a 6-task array) plus a check job; 26/26 PASS with the fixes.
+- **Bug 1, header-only export:** a user with no jobs in range was told `JobID` and `State` were missing. `_read_jobs` now reads the header line and says "No jobs in the sacct data ... widen the time range". Tests `tests/test_header_only.py`; `tests/test_fuzz.py` now also accepts "no jobs" as a header-level error.
+- **Bug 2, memory above 100% on a finished job:** Slurm's MaxRSS adds up every process, so pages shared after `fork` are counted more than once (seen: 208%). Such jobs were told to "request a little more"; now they get an accounting note instead. 90-100% warning unchanged. Tests `tests/test_memory_over_100.py`.
+- **Bug 3, timed-out jobs lose CPU time:** Kelvin2 recorded `TotalCPU=00:00.003` for 2 min of busy loop killed at the limit, so ClusterFlow showed 0% CPU and the whole allocation as waste. TIMEOUT jobs with < 1 s CPU after >= 60 s now have CPU efficiency and waste unknown, plus a warning line (same pattern as the >150% artefact). CANCELLED deliberately left alone (cannot be told apart from a genuinely idle job). Tests `tests/test_timeout_cpu_lost.py`.
+- **Checked and left as designed:** typical-job memory advice uses p95 x 1.2 while per-job/array use `memory_margin` (1.25), so the same job can get 989M vs 1030M.
+- **MPI probe:** 1-node (8 ranks) and 2-node (2x4) OpenMPI 4.1.6 jobs with known per-rank memory; findings and spec in section 9 (MPI row) and `tests/test_mpi_kelvin2.py`. OpenMPI on Kelvin2 without `module`: `/opt/gridware/local/el8/pkg/mpi/openmpi/4.1.6/gcc-8.5.0` (see `data/kelvin2/mpi_*.sh`).
+- **Speed tests** fail on the laptop (2.7 s vs 1 s limit, on battery); they failed identically before any change.
+
+### Added later the same session (all uncommitted, 897 tests pass; only the 2 laptop speed tests fail)
+
+- **MPI / multi-node (was the blocked queue item).** Probes: `data/kelvin2/memrank.c` with `mpi_1node.sh`, `mpi_2node.sh` (mpirun) and `mpi_srun.sh` (srun --mpi=pmix). Findings: with mpirun the remote ranks' `orted` step records TotalCPU 0; with srun the rank step records TotalCPU 0 (job TotalCPU 0.086 s for 8 busy cores) and MaxRSS is the largest single rank (937M on a node holding ~2.7 GB). Fixes in `merge_steps` / `analyze_job`: lost step CPU recovered from TRESUsageInTot cpu= (else Ave x NTasks), only for steps with < 1 min TotalCPU; memory compared per node (ReqMem / nodes; `Mn` handled); steps with several tasks per node get an upper-bound per-node estimate (largest task x tasks per node, capped at TRES total; tasks = Tot mem / Ave mem) and a "keep --mem" message, never a cut; multi-node CPU advice names --nodes/--ntasks. Export command now ends `...,TRESUsageInAve,TRESUsageInTot` everywhere (code, CLI, README, docs, web page). v0.37 would have told the srun job to cut --mem to 1172M per node (out of memory).
+- **Speed:** `parse_duration` skips its regex for values containing ':'; 20k jobs now 2.49 s vs 2.61 s (v0.37) on the laptop, 2.76 vs 2.82 s with TRES columns.
+- **`--fix-script JOB.sh`** (CLI): writes `JOB.clusterflow.sh` from the typical-job advice for the script's job name, with a diff; handles -c/-t, spaces, comments, CRLF, --mem-per-cpu -> --mem, adds missing settings; warns about hard-coded OMP/MKL/OPENBLAS_NUM_THREADS. Tests `tests/test_fix_script.py`. Live on Kelvin2: cf_overask from 21 runs, 8 -> 2 CPUs, 8G -> 749M, 1 h -> 15 min.
+- **`--live [--live-after MIN]`** (CLI): running jobs from squeue, request from sacct (`analysis.LIVE_SACCT_FORMAT`, JobIDRaw maps array tasks because sstat reports them by raw ID), usage so far from sstat; verdicts: may be stuck (< 5% CPU, with scancel), CPUs mostly idle (with core-hours still to waste if it runs to its limit), memory >= 90%. `analysis.analyze_live`. Real fixture `data/kelvin2/live_sacct.txt` + `live_sstat.txt`; tests `tests/test_live.py` (CLI tests use stub squeue/sacct/sstat). Live on Kelvin2 (Python 3.6.8): flagged the idle sleeper as stuck, 1-of-8-core jobs with ~6.9 core-hours still to waste, well-sized job "fine".
+- Docs: README and user guide describe both new options. Version not bumped (do it when committing).
+

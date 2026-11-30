@@ -5,7 +5,7 @@ A Slurm job efficiency analyser that shows how much of the requested CPU, memory
 ## Export your jobs
 
 ```
-sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve > jobs.txt
+sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve,TRESUsageInTot > jobs.txt
 ```
 
 Do not add `-X`: memory usage is recorded on the job steps, which ClusterFlow merges into each job automatically.
@@ -36,6 +36,8 @@ python3 clusterflow.py jobs.txt --csv report.csv     # one row per job, raw figu
 python3 clusterflow.py jobs.txt --html report.html   # one file to open, print or email
 python3 clusterflow.py --all-users --split-by-user reports/   # admins: one HTML report per user
 python3 clusterflow.py --days 30 --compare last_quarter.txt   # what improved since an earlier export
+python3 clusterflow.py --fix-script job.sh     # writes job.clusterflow.sh, right-sized from job.sh's past runs
+python3 clusterflow.py --live                  # jobs running now: flag idle or stuck ones while they can be cancelled
 sacct -P ... | python3 clusterflow.py -
 ```
 

@@ -1,0 +1,9 @@
+JobID|NTasks|MaxRSS|TRESUsageInAve|TRESUsageInTot
+11162056.batch|1|433452K|cpu=00:01:39,energy=58914,fs/disk=745636,mem=433452K,pages=0,vmem=1154796K|cpu=00:01:39,energy=58914,fs/disk=745636,mem=433452K,pages=0,vmem=1154796K
+11162041.batch|1|330896K|cpu=00:01:45,energy=42098,fs/disk=745996,mem=330896K,pages=0,vmem=1052396K|cpu=00:01:45,energy=42098,fs/disk=745996,mem=330896K,pages=0,vmem=1052396K
+11162042.batch|1|330644K|cpu=00:01:45,energy=40865,fs/disk=745996,mem=330644K,pages=0,vmem=1052396K|cpu=00:01:45,energy=40865,fs/disk=745996,mem=330644K,pages=0,vmem=1052396K
+11162043.batch|1|330916K|cpu=00:01:45,energy=40865,fs/disk=745996,mem=330916K,pages=0,vmem=1052396K|cpu=00:01:45,energy=40865,fs/disk=745996,mem=330916K,pages=0,vmem=1052396K
+11162044.batch|1|749156K|cpu=00:03:32,energy=51878,fs/disk=745946,mem=749156K,pages=0,vmem=1723292K|cpu=00:03:32,energy=51878,fs/disk=745946,mem=749156K,pages=0,vmem=1723292K
+11162046.batch|1|5624K|cpu=00:00:00,energy=67613,fs/disk=6985,mem=4084K,pages=0,vmem=439772K|cpu=00:00:00,energy=67613,fs/disk=6985,mem=4084K,pages=0,vmem=439772K
+11162055.batch|1|433080K|cpu=00:01:45,energy=40649,fs/disk=746025,mem=433080K,pages=0,vmem=1154796K|cpu=00:01:45,energy=40649,fs/disk=746025,mem=433080K,pages=0,vmem=1154796K
+11162049.batch|1|433424K|cpu=00:01:45,energy=39466,fs/disk=746025,mem=433424K,pages=0,vmem=1154796K|cpu=00:01:45,energy=39466,fs/disk=746025,mem=433424K,pages=0,vmem=1154796K

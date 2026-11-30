@@ -18,12 +18,14 @@ JUNK = ["", " ", "-", "0", "-5", "1e309", "nan", "inf", "NaN", "abc", "::", "1-"
 
 
 def call(text):
-    """Bad cell values must never reject the file: only a missing/unusable header may raise ValueError."""
+    """Bad cell values must never reject the file: only a missing/unusable header, or a header with
+    no job rows at all, may raise ValueError."""
     try:
         out = a.analyze(text)
     except ValueError as e:
         msg = str(e).lower()
-        assert "missing" in msg or "fixed-width" in msg, "bad cell rejected the whole file: %r" % e
+        assert "missing" in msg or "fixed-width" in msg or "no jobs" in msg, \
+            "bad cell rejected the whole file: %r" % e
         return None
     assert isinstance(out, dict) and "jobs" in out and "summary" in out
     return out

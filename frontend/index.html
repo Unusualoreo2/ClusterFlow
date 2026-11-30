@@ -317,6 +317,25 @@
             background-color: #218838;
         }
 
+        .fix-script-box {
+            margin-top: 25px;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: var(--border-radius);
+        }
+
+        .fix-script-box textarea {
+            min-height: 120px;
+            font-family: monospace;
+        }
+
+        .fix-script-diff {
+            background: #f6f8fa;
+            padding: 10px;
+            overflow-x: auto;
+            font-size: 0.9rem;
+        }
+
         .error-box {
             background-color: #f8d7da;
             color: #721c24;
@@ -335,7 +354,7 @@
 
     <div class="box command-box">
         <h2>Export your jobs</h2>
-        <pre>sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve > jobs.txt</pre>
+        <pre>sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve,TRESUsageInTot > jobs.txt</pre>
         <button class="copy-btn">Copy</button>
     </div>
 
@@ -415,6 +434,19 @@
 
         <button class="download-btn" id="downloadBtn">Download CSV</button>
         <button class="download-btn" id="htmlBtn">Download report (HTML)</button>
+
+        <div class="fix-script-box" id="fixScriptBox">
+            <h3>Right-size a job script</h3>
+            <p>Paste a job script you run often. ClusterFlow sets <code>--cpus-per-task</code>, <code>--mem</code> and
+                <code>--time</code> from that job's past runs above (matched by <code>--job-name</code>, or the file name).</p>
+            <input type="file" id="fixScriptFile" accept=".sh,.slurm,.sbatch,.txt">
+            <textarea id="fixScriptInput" placeholder="#!/bin/bash&#10;#SBATCH --job-name=my_job&#10;..."></textarea>
+            <button class="analyze-btn" id="fixScriptBtn">Right-size script</button>
+            <p id="fixScriptMessage"></p>
+            <ul id="fixScriptRecs" class="recommendations-list"></ul>
+            <pre id="fixScriptDiff" class="fix-script-diff" style="display:none"></pre>
+            <button class="download-btn" id="fixScriptDownload" style="display:none">Download right-sized script</button>
+        </div>
     </div>
 </div>
 
@@ -440,7 +472,7 @@
 
         // Copy command to clipboard
         copyBtn.addEventListener('click', function () {
-            const command = 'sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve > jobs.txt';
+            const command = 'sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve,TRESUsageInTot > jobs.txt';
             navigator.clipboard.writeText(command).then(() => {
                 const originalText = copyBtn.textContent;
                 copyBtn.textContent = 'Copied';
@@ -916,6 +948,57 @@
                     tableBody.appendChild(noRecRow);
                 }
             });
+
+            // Right-size a job script (POST /api/fix-script); everything is shown with textContent
+            const fixScriptInput = document.getElementById('fixScriptInput');
+            const fixScriptMessage = document.getElementById('fixScriptMessage');
+            const fixScriptRecs = document.getElementById('fixScriptRecs');
+            const fixScriptDiff = document.getElementById('fixScriptDiff');
+            const fixScriptDownload = document.getElementById('fixScriptDownload');
+            let fixScriptName = 'job.sh';
+            document.getElementById('fixScriptFile').onchange = function () {
+                const file = this.files[0];
+                if (!file) return;
+                fixScriptName = file.name;
+                const reader = new FileReader();
+                reader.onload = function (e) { fixScriptInput.value = e.target.result; };
+                reader.readAsText(file);
+            };
+            document.getElementById('fixScriptBtn').onclick = function () {
+                fetch('/api/fix-script', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({text: lastText, script: fixScriptInput.value, filename: fixScriptName})
+                })
+                    .then(response => response.json().then(body => {
+                        if (!response.ok) throw new Error(body.detail || 'Could not right-size the script');
+                        return body;
+                    }))
+                    .then(plan => {
+                        fixScriptMessage.textContent = plan.message + (plan.warnings.length ? ' ' + plan.warnings.join(' ') : '');
+                        fixScriptRecs.textContent = '';
+                        plan.recommendations.forEach(r => {
+                            const li = document.createElement('li');
+                            li.textContent = r;
+                            fixScriptRecs.appendChild(li);
+                        });
+                        fixScriptDiff.textContent = plan.diff.join('\n');
+                        fixScriptDiff.style.display = plan.diff.length ? 'block' : 'none';
+                        fixScriptDownload.style.display = plan.script ? 'inline-block' : 'none';
+                        fixScriptDownload.onclick = function () {
+                            const blob = new Blob([plan.script], {type: 'text/x-shellscript;charset=utf-8;'});
+                            const url = URL.createObjectURL(blob);
+                            const link = document.createElement('a');
+                            link.href = url;
+                            link.download = plan.out_name;
+                            document.body.appendChild(link);
+                            link.click();
+                            document.body.removeChild(link);
+                            URL.revokeObjectURL(url);
+                        };
+                    })
+                    .catch(error => showError(error.message));
+            };
 
             // HTML report button
             htmlBtn.onclick = function () {

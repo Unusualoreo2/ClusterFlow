@@ -14,11 +14,13 @@ from analysis import analyze
 from analysis import analyze_by_user
 from analysis import load_settings
 from analysis import apply_settings
+from analysis import SETTINGS
+from analysis import analyze_live, LIVE_SACCT_FORMAT, LIVE_SSTAT_FORMAT
 
 
 def sacct_command(days, all_users=False):
     cmd = ["sacct", "-P", "--units=M", "-S", "now-%ddays" % days,
-            "--format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve"]
+            "--format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve,TRESUsageInTot"]
     if all_users:
         cmd.append("-a")
     return cmd
@@ -42,6 +44,161 @@ def read_input(args):
         if result.returncode != 0:
             fail("sacct failed: " + result.stderr.strip())
         return result.stdout
+
+
+_SBATCH_OPTION = re.compile(r"^(\s*#SBATCH\s+)(--cpus-per-task|--mem-per-cpu|--mem|--time|-c|-t)(=|\s+)(\S+)(.*?)(\r?\n)?$")
+_SBATCH_KEY = {"--cpus-per-task": "cpus-per-task", "-c": "cpus-per-task", "--mem": "mem", "--mem-per-cpu": "mem",
+               "--time": "time", "-t": "time"}
+
+
+def script_job_name(script_text, path):
+    """Job name from '#SBATCH --job-name=X' / '-J X' in a job script, else the file name without extension."""
+    for line in script_text.splitlines():
+        m = re.match(r"\s*#SBATCH\s+(?:--job-name(?:=|\s+)|-J\s*)(\S+)", line)
+        if m:
+            return m.group(1).strip("\"'")
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def fix_script(script_text, sbatch_lines):
+    """Apply paste-ready '#SBATCH --key=value' lines to a job script.
+    Existing --cpus-per-task/-c, --mem/--mem-per-cpu and --time/-t lines are rewritten in place (keeping any trailing
+    comment); a --mem-per-cpu line becomes --mem, since Slurm rejects both together. Settings the script lacks are
+    added after its last #SBATCH line (or after the shebang). Returns (new_text, [(old_line or None, new_line)])."""
+    wanted = {}
+    for line in sbatch_lines:
+        key, value = line[len("#SBATCH --"):].split("=", 1)
+        wanted[key] = value
+    lines = script_text.splitlines(True)
+    changes, seen, last_sbatch = [], set(), None
+    for i, line in enumerate(lines):
+        if re.match(r"\s*#SBATCH\s", line):
+            last_sbatch = i
+        m = _SBATCH_OPTION.match(line)
+        if not m or _SBATCH_KEY[m.group(2)] not in wanted:
+            continue
+        key = _SBATCH_KEY[m.group(2)]
+        new = "%s--%s=%s%s%s" % (m.group(1), key, wanted[key], m.group(5), m.group(6) or "")
+        seen.add(key)
+        if new != line:
+            lines[i] = new
+            changes.append((line.rstrip("\r\n"), new.rstrip("\r\n")))
+    missing = ["#SBATCH --%s=%s\n" % (k, v) for k, v in wanted.items() if k not in seen]
+    if missing:
+        if last_sbatch is not None:
+            at = last_sbatch + 1
+        else:
+            at = 1 if lines and lines[0].startswith("#!") else 0
+        if at > 0 and not lines[at - 1].endswith("\n"):
+            lines[at - 1] += "\n"
+        lines[at:at] = missing
+        changes += [(None, m.rstrip("\n")) for m in missing]
+    return "".join(lines), changes
+
+
+def plan_fix_script(result, script, script_name="job.sh", user=None):
+    """Apply the typical-job advice for a job script (no file access; used by the CLI and the web API).
+    Returns {"name", "status": "fixed" | "no_profile" | "well_sized", "runs", "message", "recommendations",
+    "script" (new text, fixed only), "diff" (unified diff lines), "warnings"}."""
+    import difflib
+    name = script_job_name(script, script_name)
+    profiles = [p for p in result["summary"].get("profiles", []) if p["name"] == name]
+    if len(profiles) > 1 and user:
+        profiles = [p for p in profiles if p["user"] == user] or profiles
+    plan = {"name": name, "runs": 0, "recommendations": [], "script": None, "diff": [], "warnings": []}
+    if not profiles:
+        runs = sum(1 for j in result["jobs"] if j.get("name") == name and j["state"].startswith("COMPLETED"))
+        plan.update(status="no_profile", runs=runs,
+                    message="No typical-job advice for '%s' yet: it needs at least %d completed runs with that "
+                            "job name (found %d)." % (name, SETTINGS["min_runs"], runs))
+        return plan
+    p = profiles[0]
+    plan.update(runs=p["runs"], recommendations=list(p["recommendations"]))
+    if not p["sbatch"]:
+        plan.update(status="well_sized", message="'%s' (%d runs) is already well sized." % (name, p["runs"]))
+        return plan
+    new_text, _ = fix_script(script, p["sbatch"])
+    base, ext = os.path.splitext(script_name)
+    out_name = base + ".clusterflow" + (ext or ".sh")
+    plan.update(status="fixed", script=new_text, out_name=out_name,
+                message="Job script for '%s', sized from %d runs." % (name, p["runs"]),
+                diff=list(difflib.unified_diff(script.splitlines(), new_text.splitlines(), script_name, out_name,
+                                               lineterm="")))
+    fixed_threads = re.findall(r"\b((?:OMP|MKL|OPENBLAS)_NUM_THREADS=\d+)", script)
+    if fixed_threads and any(line.startswith("#SBATCH --cpus-per-task") for line in p["sbatch"]):
+        plan["warnings"].append("The script sets %s itself; use $SLURM_CPUS_PER_TASK instead so the thread count "
+                                "follows the new --cpus-per-task." % ", ".join(sorted(set(fixed_threads))))
+    return plan
+
+
+def fix_script_report(result, script_path, user=None):
+    """Write <script>.clusterflow.sh with the typical-job advice applied; return the text to print."""
+    try:
+        with open(script_path, "r", encoding="utf-8-sig") as f:
+            script = f.read()
+    except OSError as e:
+        fail("cannot read %s: %s" % (script_path, e))
+    plan = plan_fix_script(result, script, script_path, user)
+    if plan["status"] != "fixed":
+        return plan["message"] + " %s is unchanged." % script_path
+    try:
+        with open(plan["out_name"], "w", encoding="utf-8") as f:
+            f.write(plan["script"])
+    except OSError as e:
+        fail("cannot write %s: %s" % (plan["out_name"], e))
+    lines = ["Job script for '%s', sized from %d runs:" % (plan["name"], plan["runs"])]
+    lines += ["  - " + r for r in plan["recommendations"]]
+    lines += ["", "Wrote %s (your original is unchanged):" % plan["out_name"], ""] + plan["diff"]
+    for w in plan["warnings"]:
+        lines += ["", "Check: " + w]
+    return "\n".join(lines)
+
+
+def _run(cmd):
+    """Run a Slurm command; (stdout, stderr, returncode). Python 3.6 compatible."""
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    return r.stdout, r.stderr, r.returncode
+
+
+def live_input(all_users=False):
+    """(sacct text, sstat text) for running jobs, or (None, None) if there are none."""
+    for tool in ("squeue", "sacct", "sstat"):
+        if shutil.which(tool) is None:
+            fail("%s not found: --live must run on a Slurm login node." % tool)
+    q = ["squeue", "-h", "-t", "R", "-o", "%i"] + ([] if all_users else ["-u", os.environ.get("USER", "")])
+    out, err, code = _run(q)
+    if code != 0:
+        fail("squeue failed: " + err.strip())
+    ids = ",".join(sorted(set(out.split())))
+    if not ids:
+        return None, None
+    sacct, err, code = _run(["sacct", "-P", "--units=M", "-j", ids, "--format=" + LIVE_SACCT_FORMAT])
+    if code != 0:
+        fail("sacct failed: " + err.strip())
+    # sstat complains about jobs whose steps have just ended; what it does print is still valid
+    sstat, _, _ = _run(["sstat", "-a", "-P", "-j", ids, "--format=" + LIVE_SSTAT_FORMAT])
+    return sacct, sstat
+
+
+def live_report(jobs, after_min):
+    """Text report for analyze_live() output."""
+    if not jobs:
+        return "No running jobs."
+    def pct(v):
+        return "-" if v is None else "%.0f%%" % v
+    lines = ["Running jobs: %d (usage so far; jobs under %d min are not judged)" % (len(jobs), after_min), "",
+             "  %-14s %-18s %9s %5s %5s %5s" % ("JOBID", "NAME", "ELAPSED", "CPUS", "CPU", "MEM")]
+    for j in jobs:
+        lines.append("  %-14s %-18s %9s %5d %5s %5s" % (j["job_id"], (j["name"] or "")[:18],
+                     _hms_text(j["elapsed_s"]), j["cpus"], pct(j["cpu_efficiency"]), pct(j["memory_efficiency"])))
+        lines += ["      - " + a for a in j["advice"]]
+    return "\n".join(lines)
+
+
+def _hms_text(seconds):
+    seconds = int(seconds or 0)
+    h, rest = divmod(seconds, 3600)
+    return "%d:%02d:%02d" % (h, rest // 60, rest % 60)
 
 
 def fail(msg):
@@ -68,7 +225,7 @@ def num(v, decimals=1):
     return "-" if v is None else "{:,.{}f}".format(v, decimals)
 
 
-VERSION = "0.37"
+VERSION = "0.38"
 
 FIX_CATEGORIES = [
     ("request fewer CPUs", lambda r: "--cpus-per-task=" in r),
@@ -126,6 +283,7 @@ def _impact(label, jobs):
         return " (%s core-hours wasted)" % num(sum(j.get("wasted_core_hours") or 0 for j in jobs))
     if label == "request less memory":
         gbh = sum((j["req_mem_mb"] - j["max_rss_mb"]) / 1024.0 * (j.get("elapsed_s") or 0) / 3600.0
+                  * (j.get("nodes") or 1)  # req_mem_mb and max_rss_mb are per node
                   for j in jobs if j.get("req_mem_mb") and j.get("max_rss_mb") is not None)
         return " (%s GB-hours of memory unused)" % num(gbh)
     if label == "request fewer GPUs or check GPU use":
@@ -257,6 +415,8 @@ def report(result, top):
                 lines.append("    Paste into your job script:")
                 for s in p["sbatch"]:
                     lines.append("      " + s)
+        if any(p.get("sbatch") for p in profiles):
+            lines.append("  Or let ClusterFlow edit a copy: python3 clusterflow.py --fix-script your_job.sh")
         lines.append("")
     arrays = summary.get("arrays", [])
     if arrays:
@@ -569,6 +729,8 @@ def main(argv=None):
                "  python3 clusterflow.py --demo                     see a report on made-up data\n"
                "  python3 clusterflow.py                            your jobs of the last 7 days\n"
                "  python3 clusterflow.py jobs.txt --html report.html\n"
+               "  python3 clusterflow.py --fix-script job.sh            right-size a job script from its past runs\n"
+               "  python3 clusterflow.py --live                         check jobs that are running now\n"
                "  python3 clusterflow.py --all-users --split-by-user reports/   (admins)",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version="clusterflow " + VERSION)
@@ -591,6 +753,14 @@ def main(argv=None):
     parser.add_argument("--currency", default="£", metavar="SYMBOL", help="currency symbol for costs (default: £)")
     parser.add_argument("--config", metavar="FILE",
                         help="centre settings file (key = value lines): min_runs, memory_margin, memory_confidence_share")
+    parser.add_argument("--fix-script", metavar="JOB.sh",
+                        help="write JOB.clusterflow.sh: a copy of your job script with --cpus-per-task, --mem and "
+                             "--time set from the typical-job advice for its job name (the original is not changed)")
+    parser.add_argument("--live", action="store_true",
+                        help="check jobs that are running now (squeue + sstat): flag idle or stuck jobs while "
+                             "they can still be cancelled")
+    parser.add_argument("--live-after", type=int, default=10, metavar="MIN",
+                        help="with --live, judge only jobs running for at least MIN minutes (default 10)")
     parser.add_argument("--demo", action="store_true", help="analyse a built-in sample (made-up data) to see what the report looks like")
 
     args = parser.parse_args(argv)
@@ -609,6 +779,11 @@ def main(argv=None):
         except ValueError as e:
             fail("%s: %s" % (args.config, e))
     apply_settings(overrides)
+    if args.live:
+        sacct, sstat = live_input(args.all_users)
+        jobs = analyze_live(sacct, sstat, args.live_after * 60) if sacct else []
+        print(json.dumps(jobs, indent=2) if args.json else live_report(jobs, args.live_after))
+        return 0
     text = DEMO_SACCT if args.demo else read_input(args)
     try:
         result = analyze(text)
@@ -634,7 +809,9 @@ def main(argv=None):
         except ValueError as e:
             fail("%s: %s" % (args.compare, e))
         result["comparison"] = {"before": comparison_metrics(before), "after": comparison_metrics(result)}
-    if args.json:
+    if args.fix_script:
+        print(fix_script_report(result, args.fix_script, None if args.anonymise else os.environ.get("USER")))
+    elif args.json:
         print(json.dumps(result, indent=2))
     else:
         if args.demo:

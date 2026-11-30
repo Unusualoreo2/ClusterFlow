@@ -6,7 +6,7 @@ As an HPC user, you can improve your job efficiency by analyzing sacct exports.
 
 Run this command to export your jobs:
 ```
-sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve > jobs.txt
+sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve,TRESUsageInTot > jobs.txt
 ```
 
 Do not add `-X`: memory usage is recorded on the job steps, and ClusterFlow merges them into each job automatically. Change `now-7days` to cover a different period.
@@ -83,6 +83,14 @@ For any job you have run at least 3 times (same name), the report sizes the next
       #SBATCH --time=04:30:00
 
 Only settings worth changing are listed. Replace the matching lines in your script; keep the others.
+
+## Right-size a job script: `--fix-script`
+
+`python3 clusterflow.py --fix-script job.sh` finds the job name (`#SBATCH --job-name` / `-J`, else the file name), takes the typical-job advice for it (at least 3 completed runs) and writes `job.clusterflow.sh`: a copy with `--cpus-per-task`, `--mem` and `--time` set to the advised values, plus a diff of what changed. Your original is never modified. Short options (`-c 4`, `-t 1:00:00`) and trailing comments are handled; `--mem-per-cpu` is replaced by `--mem` (Slurm rejects both). Settings the script lacks are added after its last `#SBATCH` line. If the script hard-codes `OMP_NUM_THREADS=` (or MKL/OpenBLAS), you are reminded to use `$SLURM_CPUS_PER_TASK` instead.
+
+## Jobs running now: `--live`
+
+`python3 clusterflow.py --live` looks at your running jobs (`squeue`, then `sacct` for what they asked for and `sstat` for what they have used so far). Jobs running for at least 10 minutes (`--live-after MIN`) get a verdict: almost no CPU use ("may be stuck", with the `scancel` command), CPUs mostly idle (with the core-hours that would still be wasted if it runs to its limit), or memory close to the limit. Add `--json` for machine-readable output; admins can add `--all-users`.
 
 ## Share or print a report: `--html`
 

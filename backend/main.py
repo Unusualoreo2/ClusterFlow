@@ -2,7 +2,7 @@ from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pathlib import Path
 from analysis import analyze
-from clusterflow_cli import DEMO_SACCT, fix_first, html_report
+from clusterflow_cli import DEMO_SACCT, fix_first, html_report, plan_fix_script
 from pydantic import BaseModel
 
 # Constants
@@ -75,3 +75,22 @@ async def analyze_text(request: TextIn):
 async def report_html(request: TextIn):
     result = await _run(request.text.encode("utf-8"))
     return HTMLResponse(html_report(result, 10))
+
+
+class FixScriptIn(BaseModel):
+    text: str                      # sacct export with the job's past runs
+    script: str                    # the job script to right-size
+    filename: str = "job.sh"       # used for the job name when the script has no --job-name
+
+
+@app.post("/api/fix-script")
+async def fix_script_api(request: FixScriptIn):
+    """Right-size a job script from its past runs: the same plan as the CLI's --fix-script, as JSON."""
+    if len(request.script.encode("utf-8")) > 1024 * 1024:
+        raise HTTPException(413, "The job script is larger than 1 MB.")
+    if not request.script.strip():
+        raise HTTPException(400, "The job script is empty.")
+    result = await _run(request.text.encode("utf-8"))
+    name = request.filename.replace("\\", "/").rsplit("/", 1)[-1] or "job.sh"
+    return plan_fix_script(result, request.script, name)
+

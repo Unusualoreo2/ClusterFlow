@@ -7,12 +7,12 @@ from datetime import datetime, timedelta
 from math import ceil
 
 EXPORT_COMMAND = ("sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,"
-                  "Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve > jobs.txt")
+                  "Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve,TRESUsageInTot > jobs.txt")
 
 KNOWN_COLUMNS = ("JobID", "JobName", "User", "Partition", "State", "Submit", "Eligible", "Start", "End", "Elapsed",
                   "ElapsedRaw", "Timelimit", "AllocCPUS", "NCPUS", "TotalCPU", "CPUTime", "CPUTimeRAW", "ReqMem",
                   "MaxRSS", "AllocTRES", "ReqTRES", "ExitCode", "Account", "NNodes", "AllocNodes",
-                  "TRESUsageInAve", "TRESUsageInTot", "AllocMem", "AllocGPUs")
+                  "TRESUsageInAve", "TRESUsageInTot", "AllocMem", "AllocGPUs", "NTasks", "JobIDRaw")
 _CANONICAL = dict((c.lower(), c) for c in KNOWN_COLUMNS)
 
 
@@ -147,6 +147,9 @@ def _parse_timestamp_text(text):
     return None
 
 
+_PLAIN_SECONDS = re.compile(r"^\s*\d+(\.\d+)?\s*$")
+
+
 def parse_duration(text):
     """Slurm duration -> seconds, or None if missing or unparseable."""
     return _safe(_parse_duration_unsafe, text)
@@ -162,8 +165,10 @@ def _parse_duration_unsafe(text):
     Returns:
         float | None: Duration in seconds, or None for None, "", "UNLIMITED", "Partition_Limit", "INVALID" or unparseable
     """
-    if text is not None and re.match(r"^\s*\d+(\.\d+)?\s*$", str(text)):
-        return float(text)  # a plain number means seconds (published datasets, Slurm *Raw fields)
+    # A plain number means seconds (published datasets, Slurm *Raw fields). Text with ':' can never match,
+    # so skip the regex for the usual HH:MM:SS values (this runs ~6 times per job).
+    if text is not None and (not isinstance(text, str) or ":" not in text) and _PLAIN_SECONDS.match(str(text)):
+        return float(text)
     if text is None or text == "" or text in ("UNLIMITED", "Partition_Limit", "INVALID"):
         return None
     
@@ -376,6 +381,14 @@ def merge_steps(rows):
         for row in [parent_row] + step_rows:
             if "MaxRSS" in row and row["MaxRSS"]:
                 rss_mb = parse_mem_mb(row["MaxRSS"])
+                tot = row.get("TRESUsageInTot")
+                # one task per step (the usual case): Tot and Ave are the same text, nothing to estimate
+                node_mb = (_node_mem_estimate(row, rss_mb)
+                           if tot and row is not parent_row and tot != row.get("TRESUsageInAve") else None)
+                if node_mb is not None:
+                    rss_mb = node_mb
+                    merged_job["_mem_estimated"] = True
+                    row = dict(row, MaxRSS="%.2fM" % node_mb)
                 if rss_mb is not None:
                     if max_rss_mb is None or rss_mb > max_rss_mb:
                         max_rss_mb = rss_mb
@@ -392,6 +405,24 @@ def merge_steps(rows):
         utils = [u for u in utils if u is not None]
         merged_job["_gpu_util"] = str(max(utils)) if utils else ""
 
+        # Lost step CPU (Kelvin2, 29 Nov 2026): MPI ranks under mpirun's remote `orted` step or under srun
+        # record TotalCPU 00:00:00, so the job's TotalCPU misses them; TRESUsageInTot cpu= still has the real
+        # figure. Add what each step lost (its TRES cpu above its own TotalCPU). Only steps with under a minute
+        # of TotalCPU are checked (cheap text tests first; this runs for every step), never `extern` steps,
+        # and small sampling differences are ignored.
+        tres_steps = [r for r in step_rows
+                      if (r.get("TotalCPU") or "").startswith("00:00")
+                      and not r["JobID"].endswith(".extern")
+                      and ("cpu=" in (r.get("TRESUsageInTot") or "") or "cpu=" in (r.get("TRESUsageInAve") or ""))
+                      and r.get("TotalCPU") != (_tres_cpu_text(r.get("TRESUsageInTot"))
+                                                or _tres_cpu_text(r.get("TRESUsageInAve")))]
+        parent_cpu = parse_duration(parent_row.get("TotalCPU", "")) if tres_steps else None
+        if parent_cpu is not None:
+            lost = sum(max(0, (_tres_cpu_s(r) or 0) - (parse_duration(r.get("TotalCPU", "")) or 0)) for r in tres_steps)
+            if lost > parent_cpu * 0.05 + 1:
+                merged_job["TotalCPU"] = _slurm_time(parent_cpu + lost)
+                merged_job["_cpu_from_steps"] = True
+
         # Slurm often marks the job FAILED while the step that died is OUT_OF_MEMORY: report the real cause
         if not merged_job.get("State", "").startswith("COMPLETED") and any(
                 r.get("State", "").startswith("OUT_OF_MEMORY") for r in step_rows):
@@ -400,6 +431,62 @@ def merge_steps(rows):
         merged_jobs.append(merged_job)
     
     return merged_jobs
+
+
+def _tres_field(text, key):
+    """One value of a TRES string ('cpu=..,mem=..'), without parsing the rest (this runs for every step)."""
+    if not text:
+        return None
+    if text.startswith(key + "="):
+        i = len(key) + 1
+    else:
+        i = text.find("," + key + "=")
+        if i < 0:
+            return None
+        i += len(key) + 2
+    j = text.find(",", i)
+    return text[i:j] if j >= 0 else text[i:]
+
+
+def _tres_cpu_text(text):
+    """The cpu= value of a TRES string."""
+    return _tres_field(text, "cpu")
+
+
+def _node_mem_estimate(row, rss_mb, nodes=None):
+    """Per-node memory of a step with several tasks per node (ranks started by srun), else None.
+    MaxRSS is then the largest single task, which understates a node (Kelvin2: 937M for a node that held
+    ~2.7 GB), and advice from it would cause out-of-memory. Tasks = TRESUsageInTot mem / TRESUsageInAve mem,
+    nodes from the step's AllocTRES. Estimate = largest task x tasks per node, capped at the step's total:
+    an upper bound, so memory advice errs on the safe side."""
+    tot_text = _tres_field(row.get("TRESUsageInTot"), "mem")
+    ave_text = _tres_field(row.get("TRESUsageInAve"), "mem")
+    if rss_mb is None or not tot_text or not ave_text or tot_text == ave_text:
+        return None  # one task (or no data): MaxRSS is already the whole step
+    tot, ave = parse_mem_mb(tot_text), parse_mem_mb(ave_text)
+    if not tot or not ave:
+        return None
+    tasks = int(round(tot / ave))
+    if nodes is None:
+        nodes = _safe(float, _tres_field(row.get("AllocTRES"), "node") or "1") or 1
+    per_node = int(ceil(tasks / nodes))
+    if per_node <= 1:
+        return None
+    return min(rss_mb * per_node, tot)
+
+
+def _tres_cpu_s(row):
+    """CPU seconds of one step from TRESUsageInTot cpu=, else TRESUsageInAve cpu= x NTasks (1 if unknown)."""
+    tot = _tres_cpu_text(row.get("TRESUsageInTot"))
+    tot = parse_duration(tot) if tot else None
+    if tot is not None:
+        return tot
+    ave = _tres_cpu_text(row.get("TRESUsageInAve"))
+    ave = parse_duration(ave) if ave else None
+    if ave is None:
+        return None
+    tasks = _safe(float, row.get("NTasks"))
+    return ave * (tasks if tasks and tasks >= 1 else 1)
 
 
 def _start_date(job):
@@ -580,7 +667,14 @@ def analyze_job(job):
     alloc_cpus = int(alloc_cpus) if alloc_cpus is not None and alloc_cpus == int(alloc_cpus) else 0
     
     # Parse memory values
-    req_mem_mb = parse_req_mem(req_mem_str, alloc_cpus)
+    # --mem is per node and a step's MaxRSS is a per-node peak, but a multi-node ReqMem is the total over all
+    # nodes: compare per node (Kelvin2 2-node MPI job read 38% against the total, 77% per node).
+    nodes_str = job.get("NNodes") or tres.get("node")
+    nodes = _safe(float, nodes_str) if nodes_str else None
+    nodes = int(nodes) if nodes is not None and nodes >= 1 and nodes == int(nodes) else 1
+    req_mem_mb = parse_req_mem(req_mem_str, alloc_cpus, nodes)
+    if req_mem_mb is not None and nodes > 1:
+        req_mem_mb = req_mem_mb / nodes
     max_rss_mb = parse_mem_mb(max_rss_str)
     
     # Calculate metrics
@@ -601,7 +695,15 @@ def analyze_job(job):
     
     if elapsed_s is not None and timelimit_s is not None and timelimit_s > 0:
         time_used = (elapsed_s / timelimit_s) * 100
-    
+
+    # Slurm often loses the CPU time of a job it kills at the time limit and records ~0 s (seen on
+    # Kelvin2: 2 min of busy loop recorded as 0.003 s). 0% would count the whole allocation as waste.
+    if (state.startswith("TIMEOUT") and total_cpu_s is not None and total_cpu_s < 1
+            and elapsed_s is not None and elapsed_s >= 60):
+        total_cpu_s = None
+        cpu_efficiency = None
+        job["_cpu_not_recorded"] = True
+
     if elapsed_s is not None and total_cpu_s is not None:
         wasted_core_hours = max(0, (elapsed_s * alloc_cpus - total_cpu_s) / 3600)
 
@@ -664,15 +766,29 @@ def analyze_job(job):
     # CPU efficiency recommendation
     if completed and cpu_efficiency is not None and cpu_efficiency < 50 and alloc_cpus > 1:
         new_cpus = max(1, ceil(alloc_cpus * cpu_efficiency / 100 * 1.2))
-        recommendations.append(f"CPU efficiency is {cpu_efficiency:.1f}%: request --cpus-per-task={new_cpus} instead of {alloc_cpus}, or check the code really runs in parallel.")
+        if nodes > 1:
+            recommendations.append(f"CPU efficiency is {cpu_efficiency:.1f}% across {nodes} nodes: request fewer nodes or tasks (--nodes / --ntasks), or check the code really runs in parallel.")
+        else:
+            recommendations.append(f"CPU efficiency is {cpu_efficiency:.1f}%: request --cpus-per-task={new_cpus} instead of {alloc_cpus}, or check the code really runs in parallel.")
     
     if completed and memory_efficiency is not None and memory_efficiency < 50:
         new_mem = ceil(max_rss_mb * SETTINGS["memory_margin"]) if max_rss_mb is not None else None
         if new_mem is not None and req_mem_mb - new_mem >= 1024:
-            recommendations.append(f"Memory efficiency is {memory_efficiency:.1f}%: request --mem={new_mem}M instead.")
+            recommendations.append(f"Memory efficiency is {memory_efficiency:.1f}%: request --mem={new_mem}M instead"
+                                   + (" (per node)." if nodes > 1 else "."))
     
+    # Above 100% on a job that finished: Slurm enforces the limit, so the figure is almost always shared
+    # memory counted once per process (fork, MPI). Asking for more would be the wrong advice.
+    if job.get("_mem_estimated") and memory_efficiency is not None and memory_efficiency > 90:
+        recommendations.append(f"Memory per node is estimated at up to {memory_efficiency:.1f}% of the request "
+                               "(largest task x tasks per node, an upper bound): keep --mem as it is.")
+    elif completed and memory_efficiency is not None and memory_efficiency > 100:
+        recommendations.append(f"Peak memory was reported as {memory_efficiency:.1f}% of the request, yet the job "
+                               "finished: Slurm probably counted memory shared between processes more than once "
+                               "(common after fork or with MPI). Check real use (seff, or a test run) before "
+                               "changing --mem.")
     # High memory efficiency warning
-    if memory_efficiency is not None and memory_efficiency > 90 and not state.startswith("OUT_OF_MEMORY"):
+    elif memory_efficiency is not None and memory_efficiency > 90 and not state.startswith("OUT_OF_MEMORY"):
         recommendations.append(f"Peak memory is {memory_efficiency:.1f}% of the request: the job is close to its memory limit, request a little more to be safe.")
     
     # Time usage recommendation
@@ -714,6 +830,7 @@ def analyze_job(job):
         "array_id": job_id.split(".")[0].split("_")[0] if "_" in job_id.split(".")[0] else None,
         "max_rss_mb": max_rss_mb,
         "req_mem_mb": req_mem_mb,
+        "nodes": nodes,
         "alloc_gpus": alloc_gpus,
         "gpu_hours": alloc_gpus * elapsed_s / 3600 if alloc_gpus and elapsed_s is not None else None,
         "gpu_utilization": gpu_util,
@@ -994,6 +1111,26 @@ def _artefact_warning(jobs):
                                               "its" if n == 1 else "their")]
 
 
+def _cpu_not_recorded_warning(jobs):
+    """Note about timed-out jobs whose CPU time Slurm did not record (their CPU and waste are left out)."""
+    n = sum(1 for j in jobs if j.get("_cpu_not_recorded"))
+    if not n:
+        return []
+    return ["%d timed-out %s no CPU time recorded (Slurm often loses it when it kills a job); "
+            "%s CPU efficiency and waste are left out." % (n, "job has" if n == 1 else "jobs have",
+                                                          "its" if n == 1 else "their")]
+
+
+def _mem_estimated_warning(jobs):
+    """Note about jobs with several tasks per node, whose per-node memory is an upper-bound estimate."""
+    n = sum(1 for j in jobs if j.get("_mem_estimated"))
+    if not n:
+        return []
+    return ["%d %s several tasks per node (e.g. MPI ranks started by srun): memory per node is estimated as the "
+            "largest task x tasks per node, an upper bound, so memory advice errs on the safe side."
+            % (n, "job has" if n == 1 else "jobs have")]
+
+
 def _column_warnings(headers):
     """Plain-English notes about columns the export lacks, so the user knows which figures are unavailable."""
     def has(*cols):
@@ -1018,12 +1155,26 @@ def _read_jobs(text):
     """Parse sacct text, check the required columns and merge job steps. Returns (rows, merged jobs).
     Raises ValueError if required columns are missing from the header."""
     rows = read_sacct(text)
-    headers = set(rows[0].keys()) if rows else set()
+    headers = set(rows[0].keys()) if rows else _header_columns(text)
     missing_columns = {"JobID", "State"} - headers
     if missing_columns:
         raise ValueError("Missing columns in sacct header: %s. Export with: %s"
                          % (", ".join(sorted(missing_columns)), EXPORT_COMMAND))
+    if not rows:
+        raise ValueError("No jobs in the sacct data: the header is there but no job rows follow. "
+                         "Widen the time range (sacct -S now-30days, or --days 30) or check the user.")
     return rows, merge_steps(rows)
+
+
+def _header_columns(text):
+    """Canonical column names from the first non-empty line of sacct text, or an empty set.
+    Lets a header-only export be told apart from one that lacks the required columns."""
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line:
+            delimiter = next((d for d in ("\t", "|", ",") if d in line), "|")
+            return {_canonical(h) for h in line.split(delimiter)}
+    return set()
 
 
 def analyze(text, user=None):
@@ -1124,6 +1275,7 @@ def _summarise(rows, jobs):
         "warnings": _column_warnings(headers) + _memory_confidence_warning(analyzed_jobs, _column_warnings(headers)) + (
             ["TRESUsageInAve column missing: GPU utilisation is not available."]
             if gpu_jobs and "TRESUsageInAve" not in headers else []) + _artefact_warning(filtered_jobs)
+            + _cpu_not_recorded_warning(filtered_jobs) + _mem_estimated_warning(filtered_jobs)
             + _system_ended_warning(analyzed_jobs) + _requeued_warning(analyzed_jobs),
         "summary": {
             "job_count": job_count,
@@ -1156,3 +1308,92 @@ def _summarise(rows, jobs):
             "by_partition": by_partition
         }
     }
+
+
+# ---- live: jobs still running (sacct for the request, sstat for usage so far) ----------------------------------
+LIVE_SACCT_FORMAT = ("JobIDRaw,JobID,JobName,User,Partition,State,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,"
+                     "AllocTRES,NNodes,TRESUsageInTot")
+LIVE_SSTAT_FORMAT = "JobID,NTasks,MaxRSS,TRESUsageInAve,TRESUsageInTot"
+
+
+def analyze_live(sacct_text, sstat_text, after_s=600):
+    """Running jobs judged on their usage so far. sacct gives the request (JobIDRaw maps array tasks: sstat
+    reports them under their raw ID); sstat gives live CPU seconds (TRESUsageInTot cpu=) and memory of the
+    running steps; steps that already ended count with their sacct TotalCPU. Jobs running under `after_s`
+    seconds are not judged (start-up). Returns a list of dicts, most idle core-hours first."""
+    jobs, steps_done = {}, {}
+    for r in read_sacct(sacct_text):
+        jid = r.get("JobID", "")
+        raw = (r.get("JobIDRaw") or jid).split(".", 1)[0]
+        if "." in jid:
+            if not r.get("State", "").startswith("RUNNING") and not jid.endswith(".extern"):
+                # an ended srun step can have lost its TotalCPU too: take the larger of it and TRES cpu=
+                done = max(parse_duration(r.get("TotalCPU", "")) or 0, _tres_cpu_s(r) or 0)
+                steps_done[raw] = steps_done.get(raw, 0) + done
+        elif r.get("State", "").startswith("RUNNING"):
+            jobs[raw] = r
+    # sstat rows carry no AllocTRES: use the job's node count for the per-node memory estimate
+    job_nodes = dict((raw, int(_safe(float, j.get("NNodes") or parse_tres(j.get("AllocTRES")).get("node") or "1") or 1))
+                     for raw, j in jobs.items())
+    usage, seen = {}, set()
+    for r in read_sacct(sstat_text) if sstat_text and sstat_text.strip() else []:
+        jid = r.get("JobID", "")
+        raw = jid.split(".", 1)[0]
+        if raw not in jobs or jid in seen or jid.endswith(".extern"):
+            continue
+        seen.add(jid)
+        u = usage.setdefault(raw, {"cpu_s": 0.0, "rss_mb": None})
+        u["cpu_s"] += _tres_cpu_s(r) or 0
+        rss = parse_mem_mb(r.get("MaxRSS", ""))
+        node = (_node_mem_estimate(r, rss, job_nodes[raw])
+                if r.get("TRESUsageInTot") != r.get("TRESUsageInAve") else None)
+        rss = node if node is not None else rss
+        if rss is not None and (u["rss_mb"] is None or rss > u["rss_mb"]):
+            u["rss_mb"] = rss
+    out = []
+    for raw, j in jobs.items():
+        tres = parse_tres(j.get("AllocTRES"))
+        cpus = int(_safe(float, j.get("AllocCPUS") or tres.get("cpu") or "0") or 0)
+        nodes = int(_safe(float, j.get("NNodes") or tres.get("node") or "1") or 1)
+        elapsed = parse_duration(j.get("Elapsed", "")) or 0
+        limit = parse_duration(j.get("Timelimit", ""))
+        req = parse_req_mem(j.get("ReqMem") or tres.get("mem", ""), cpus, nodes)
+        req_node = req / nodes if req else None
+        u = usage.get(raw)
+        cpu_s = (u["cpu_s"] + steps_done.get(raw, 0)) if u else None
+        cpu_pct = cpu_s / (elapsed * cpus) * 100 if cpu_s is not None and elapsed > 0 and cpus else None
+        mem_pct = u["rss_mb"] / req_node * 100 if u and u["rss_mb"] is not None and req_node else None
+        idle_now = (elapsed * cpus - cpu_s) / 3600.0 if cpu_s is not None else None
+        idle_if_runs_on = None
+        if cpu_pct is not None and limit and limit > elapsed:
+            idle_if_runs_on = (limit - elapsed) * cpus * max(0.0, 1 - cpu_pct / 100.0) / 3600.0
+        out.append({"job_id": j.get("JobID"), "name": j.get("JobName"), "user": j.get("User", ""),
+                    "elapsed_s": elapsed, "timelimit_s": limit, "cpus": cpus, "nodes": nodes,
+                    "cpu_efficiency": cpu_pct, "memory_efficiency": mem_pct,
+                    "idle_core_hours": idle_now, "idle_core_hours_if_it_runs_to_limit": idle_if_runs_on,
+                    "advice": _live_advice(j.get("JobID"), elapsed, after_s, cpus, cpu_pct, mem_pct,
+                                           idle_if_runs_on)})
+    out.sort(key=lambda x: -(x["idle_core_hours"] or 0))
+    return out
+
+
+def _live_advice(job_id, elapsed, after_s, cpus, cpu_pct, mem_pct, idle_ahead):
+    """Plain-English verdict for one running job."""
+    if elapsed < after_s:
+        return ["Running for under %d min: too early to judge." % round(after_s / 60.0)]
+    if cpu_pct is None:
+        return ["No usage figures yet (sstat has none for this job)."]
+    advice = []
+    if cpu_pct < 5:
+        advice.append("Almost no CPU use so far (%.1f%%): the job may be stuck or waiting (input, network, a "
+                      "lock). Check its output; if it is stuck, cancel it with: scancel %s" % (cpu_pct, job_id))
+    elif cpu_pct < 50 and cpus > 1 and max(1, int(ceil(cpus * cpu_pct / 100.0 * 1.2))) < cpus:
+        need = max(1, int(ceil(cpus * cpu_pct / 100.0 * 1.2)))
+        line = "Only %.0f%% of %d CPUs busy so far" % (cpu_pct, cpus)
+        if idle_ahead:
+            line += " (about %.1f more core-hours idle if it runs to its time limit)" % idle_ahead
+        advice.append(line + ": next time request --cpus-per-task=%d." % need)
+    if mem_pct is not None and mem_pct >= 90:
+        advice.append("Memory is at %.0f%% of the request: the job may run out of memory." % mem_pct)
+    return advice or ["Looks fine so far."]
+
