@@ -5,7 +5,11 @@ Data: OEDI submission 8642 / data.nlr.gov submission 295 (Eagle) and 302 (Kestre
 user / account / job name replaced by consistent cryptographic hashes, so repeated runs of one job can still be
 grouped: what ClusterFlow's typical-job advice and tools/validate_typical.py need.
 
-PROVISIONAL MAPPING: written from the variables listed on the OEDI page (job_id, name, user, partition,
+Also reads the 2023 OEDI release (submission 5860, eagle_data.parquet, 11.0 M jobs Nov 2018 - Feb 2023):
+job_id, user, name, state, wallclock_req, run_time, processors_req, mem_req; it has no usage columns (no
+cpu_eff / max_mem_eff), so only time advice can be checked with it.
+
+PROVISIONAL MAPPING for the 2026 release: written from the variables listed on the OEDI page (job_id, name, user, partition,
 state_simple, processors_req/used, memory_req, wallclock_req/used, cpu_eff, max_mem_eff) before the datacard
 could be read (data.nlr.gov was offline on 30 Nov 2026). Run with --schema first and check the units below
 against datacard.md; adjust COLUMNS / the unit options, not the analysis.
@@ -25,10 +29,10 @@ COLUMNS = {
     "User": ["user", "user_hash"],
     "Partition": ["partition"],
     "State": ["state_simple", "state"],
-    "Elapsed": ["wallclock_used", "elapsed"],          # assumed seconds
-    "Timelimit": ["wallclock_req", "timelimit"],       # assumed seconds
+    "Elapsed": ["wallclock_used", "run_time", "elapsed"],   # seconds (2023 release: run_time)
+    "Timelimit": ["wallclock_req", "timelimit"],       # seconds (2023 release: median 14400 = 4 h)
     "AllocCPUS": ["processors_used", "processors_req", "cpus"],
-    "ReqMem": ["memory_req", "mem_req"],               # unit: --mem-unit
+    "ReqMem": ["memory_req", "mem_req"],               # unit: --mem-unit; 0 means not requested
     "NNodes": ["nodes_used", "nodes_req"],
 }
 EFF = {"cpu_eff": ["cpu_eff"], "max_mem_eff": ["max_mem_eff", "mem_eff"]}   # fraction (0-1) or percent: detected
@@ -68,7 +72,7 @@ def convert(table, mem_unit="MB"):
         def get(k):
             return cols[k][i] if k in cols else None
         elapsed, cpus = _num(get("Elapsed")), _num(get("AllocCPUS"))
-        req = _num(get("ReqMem"))
+        req = _num(get("ReqMem")) or None
         req_mb = req * TO_MB[mem_unit] if req is not None else None
         ce, me = _num(get("cpu_eff")), _num(get("max_mem_eff"))
         total_cpu = ce / cpu_scale * elapsed * cpus if None not in (ce, elapsed, cpus) else None

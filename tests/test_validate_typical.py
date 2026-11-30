@@ -63,3 +63,9 @@ def test_cli_merges_exports_and_dedupes(tmp_path):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     assert "1 job groups" in r.stdout and "of 3 later runs" in r.stdout
+
+
+def test_timed_out_job_gets_no_time_advice_like_the_report():
+    to = "50|tj|u|p|TIMEOUT|02:00:00|02:00:00|4|00:10:00|16G|\n"
+    res = run(to + rows("tj", [1000] * 6))
+    assert res["time"]["tested"] == 0 and res["time_withheld"] == 3

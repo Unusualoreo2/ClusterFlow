@@ -38,37 +38,47 @@ def backtest(jobs, min_runs=None, max_runs_per_job=200):
     """Run the rolling backtest over analysed jobs (analysis.analyze(...)["jobs"]). Returns a result dict."""
     if min_runs is None:
         min_runs = analysis.SETTINGS["min_runs"]
+    # All runs train the advice, as in the report (a job that ever timed out or ran out of memory gets no
+    # time / memory advice); only COMPLETED runs are tested, since only they show what the job needed.
     groups = {}
     for j in jobs:
-        if j.get("name") and j["state"].startswith("COMPLETED"):
+        if j.get("name"):
             groups.setdefault((j.get("user", ""), j["name"]), []).append(j)
-    checks = {"memory": [], "time": [], "cpus": []}
+    checks = {"memory": [], "time": [], "cpus": [], "time_withheld": 0}
     per_job = []
     for key, runs in groups.items():
-        if len(runs) <= min_runs:
+        if sum(1 for r in runs if r["state"].startswith("COMPLETED")) <= min_runs:
             continue
         runs = sorted(runs, key=lambda r: _order(r["job_id"]))[-max_runs_per_job:]
         stats = {"user": key[0], "name": key[1], "runs": len(runs), "memory_misses": 0, "time_misses": 0,
                  "tested": 0}
         for i in range(min_runs, len(runs)):
+            test = runs[i]
+            if not test["state"].startswith("COMPLETED"):
+                continue
             prof = analysis.summarize_profiles(runs[:i], min_runs)
             if not prof:
                 continue
-            p, test = prof[0], runs[i]
+            p = prof[0]
+            # judge only advice the report actually gives (its #SBATCH lines); otherwise the user keeps
+            # their own request and nothing changes
+            given = " ".join(p["sbatch"])
             stats["tested"] += 1
-            if p["mem_needed_mb"] is not None and test.get("max_rss_mb") is not None:
+            if "--mem=" in given and test.get("max_rss_mb") is not None:
                 fits = test["max_rss_mb"] <= p["mem_needed_mb"]
                 saved = (test["req_mem_mb"] - p["mem_needed_mb"]) / test["req_mem_mb"] if test.get("req_mem_mb") else None
                 checks["memory"].append((fits, saved))
                 stats["memory_misses"] += not fits
-            if p["time_needed_s"] is not None and test.get("elapsed_s") is not None:
+            if "--time=" in given and test.get("elapsed_s") is not None:
                 fits = test["elapsed_s"] <= p["time_needed_s"]
                 limit = test["timelimit_s"] if test.get("timelimit_s") else None
                 saved = (limit - p["time_needed_s"]) / limit if limit else None
                 checks["time"].append((fits, saved))
                 stats["time_misses"] += not fits
+            elif test.get("elapsed_s") is not None:
+                checks["time_withheld"] += 1
             busy = _busy_cores(test)
-            if p["cpus_needed"] is not None and busy is not None:
+            if "--cpus-per-task=" in given and busy is not None:
                 saved = (test["alloc_cpus"] - p["cpus_needed"]) / test["alloc_cpus"] if test.get("alloc_cpus") else None
                 checks["cpus"].append((busy <= p["cpus_needed"] + 1e-9, saved))
         per_job.append(stats)
@@ -85,6 +95,7 @@ def backtest(jobs, min_runs=None, max_runs_per_job=200):
     per_job.sort(key=lambda s: -(s["memory_misses"] + s["time_misses"]))
     return {"job_groups": len(per_job), "min_runs": min_runs,
             "memory": summary(checks["memory"]), "time": summary(checks["time"]), "cpus": summary(checks["cpus"]),
+            "time_withheld": checks["time_withheld"],
             "worst_groups": per_job[:10]}
 
 
@@ -103,6 +114,9 @@ def report(res):
             continue
         lines.append("  %-7s %s in %s of %d later runs; median saving vs what was requested %s"
                      % (k, labels[k], pct(s["fit_rate"]), s["tested"], pct(s["median_saving_vs_request"])))
+    if res.get("time_withheld"):
+        lines.append("  (no time advice for %d later runs: job timed out before, or too little to save)"
+                     % res["time_withheld"])
     misses = [g for g in res["worst_groups"] if g["memory_misses"] or g["time_misses"]]
     if misses:
         lines += ["", "Groups where the advice would have failed a later run:"]
