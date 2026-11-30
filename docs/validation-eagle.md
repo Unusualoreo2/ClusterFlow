@@ -1,4 +1,4 @@
-# Typical-job time advice, checked on real job history (NREL Eagle, 2018-2023)
+# Typical-job advice checked on real job history (NREL Eagle 2018-2023, CC-IN2P3 2024)
 
 30 Nov 2026. Question: if researchers had followed ClusterFlow's typical-job `--time` advice, how often would a later run have hit the new limit, and how much shorter would their limits have been?
 
@@ -43,4 +43,46 @@ python3 tools/research/eagle_sample.py eagle_data.parquet sample_3000.txt 3000 1
 python3 tools/validate_typical.py sample_3000.txt
 python3 tools/research/eagle_sample.py eagle_data.parquet sample_20000.txt 20000 2
 python3 tools/research/time_rules.py sample_20000.txt          # about 2 minutes
+```
+
+---
+
+# Memory, CPU and time advice on real usage (CC-IN2P3, December 2024)
+
+Eagle has no usage columns, so memory and CPU were checked on the CC-IN2P3 2024 workload dataset (Zenodo 18668107, CC-BY 4.0; month 12: 2.37 M jobs with real `maxrss` and `totalcpu`). It has **no job names**, so "the same job" is approximated as the same user resubmitting with an identical request: account, partition, CPUs, memory and time limit (`tools/research/in2p3_sample.py`; 842 such groups have at least 4 completed runs, 2.33 M jobs; the backtest uses each group's last 200 runs).
+
+ClusterFlow as shipped (`tools/validate_typical.py`):
+
+| Advice | Later runs tested | Held | Would have failed | Median saving |
+|---|---|---|---|---|
+| `--mem` | 36,648 | 97.8% | 2.2% (out of memory) | 76.1% |
+| `--time` | 49,430 | 98.5% | 1.5% (timeout) | 90.0% |
+| `--cpus-per-task` | 12,692 | 98.2% | 1.8% (slower, not failed) | 50.0% |
+
+Memory sizing rules compared (`tools/research/mem_rules.py`, same groups; advice only when it saves at least 1 GB and the job never ran out of memory before, as in the report):
+
+| Rule | Runs before advice | Runs advised | Would have run out of memory | Median saving |
+|---|---|---|---|---|
+| p95 x 1.2 (current) | 3 (current) | 36,648 | 2.20% | 76.1% |
+| p95 x 1.2 | 10 | 33,561 | 1.81% | 76.0% |
+| p95 x 1.5 | 3 | 31,689 | 1.42% | 77.0% |
+| max x 1.2 | 3 | 34,055 | 1.16% | 75.3% |
+| max x 1.5 | 3 | 29,045 | 0.80% | 77.2% |
+| max x 1.5 | 10 | 26,329 | 0.40% | 77.0% |
+| max x 1.2 + 512M | 10 | 27,370 | 0.32% | 71.3% |
+
+## Findings (memory)
+
+- **For memory the rule matters, unlike for time.** Sizing from the largest earlier peak instead of the 95th percentile halves would-be out-of-memory failures (2.20% to 1.16%) at almost the same saving. Largest peak x 1.5 brings it to 0.80% while still cutting requests by about three quarters; the price is advising about 20% fewer runs. Waiting for more runs helps too, less strongly.
+- An out-of-memory kill loses the whole run, while a timeout can often be checkpointed, so memory advice deserves the more cautious rule.
+- **Decision for the maintainer:** keep p95 x 1.2, or move typical-job memory advice to max x 1.5 (or max x 1.2). Not changed in the code.
+- Caveats: one site, one month, mostly high-throughput jobs; the job-name stand-in (identical request) may merge different jobs that happen to ask for the same thing, which makes the advice look worse, not better. Re-check on Eagle/Kestrel 2026 (real hashed job names plus cpu_eff and max_mem_eff) when data.nlr.gov is back.
+
+## Reproduce (memory/CPU)
+
+```bash
+curl -L -o 12.tsv.tar.gz https://zenodo.org/api/records/18668107/files/12.tsv.tar.gz/content && tar -xzf 12.tsv.tar.gz
+python3 tools/research/in2p3_sample.py 12.tsv sample.tsv 3000 1
+python3 tools/validate_typical.py sample.tsv        # about 6 minutes
+python3 tools/research/mem_rules.py sample.tsv      # about 6 minutes
 ```
