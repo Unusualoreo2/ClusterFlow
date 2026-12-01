@@ -102,9 +102,9 @@ Per job, plus per-user and per-partition summaries (sorted by wasted core-hours)
 | Wasted core-hours | `(Elapsed_s * AllocCPUS - TotalCPU_s) / 3600` |
 
 - CPU efficiency < 50% and AllocCPUS > 1 → suggest `ceil(AllocCPUS * eff * 1.2)` CPUs
-- Memory efficiency < 50% → suggest `ceil(MaxRSS_MB * 1.25)` MB
+- Memory efficiency < 50% → suggest `ceil(MaxRSS_MB * 1.25)` MB (at least 1024 MB)
 - Memory efficiency > 90% → warn that job is close to memory limit
-- Time used < 25% → suggest a time limit of `Elapsed * 1.5`, rounded up to the next 15 minutes
+- Time used < 25% → suggest a time limit of `Elapsed * 1.5`, rounded up to the next 15 minutes (only when that is shorter than the current limit)
 - State `OUT_OF_MEMORY` / `TIMEOUT` → say so and suggest more memory / more time
 - Jobs that are still running (`RUNNING`, `PENDING`) are skipped.
 

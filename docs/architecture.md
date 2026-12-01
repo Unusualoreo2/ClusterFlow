@@ -38,9 +38,9 @@ Do **not** add `-X` (allocations only): `MaxRSS` is recorded on the job steps, s
 ## Recommendations (rules)
 
 - CPU efficiency < 50% and AllocCPUS > 1 → suggest `ceil(AllocCPUS * eff * 1.2)` CPUs (at least 1), or check the code really runs in parallel.
-- Memory efficiency < 50% → suggest `ceil(MaxRSS_MB * 1.25)` MB.
+- Memory efficiency < 50% → suggest `ceil(MaxRSS_MB * 1.25)` MB (at least 1024 MB).
 - Memory efficiency > 90% → warn that the job is close to its memory limit.
-- Time used < 25% → suggest a time limit of `Elapsed * 1.5`, rounded up to the next 15 minutes.
+- Time used < 25% → suggest a time limit of `Elapsed * 1.5`, rounded up to the next 15 minutes (only when that is shorter than the current limit).
 - State `OUT_OF_MEMORY` / `TIMEOUT` → say so and suggest more memory / more time.
 - Jobs that are still running (`RUNNING`, `PENDING`) are skipped.
 
@@ -68,7 +68,7 @@ GPUs come from `AllocTRES` (or `ReqTRES`): `gres/gpu=N`, or typed `gres/gpu:<typ
 
 ## Typical-job profiles (v0.12)
 
-`summary.profiles`: per (user, job name) with at least 3 COMPLETED runs: `cpus_needed = ceil(p90 busy cores x 1.2)`, `mem_needed = ceil(largest peak memory x 1.5)`, `time_needed = p95 run time x 1.5` rounded up to 15 minutes (only from `time_min_runs` runs, default 5); compared with the median request. Advice only when it reduces the request (memory by at least 1 GB, time by more than half). Sorted by wasted core-hours.
+`summary.profiles`: per (user, job name) with at least 3 COMPLETED runs: `cpus_needed = ceil(p90 busy cores x 1.2)`, `mem_needed = ceil(largest peak memory x 1.5)` (at least 1024M, as for all --mem advice), `time_needed = p95 run time x 1.5` rounded up to 15 minutes (only from `time_min_runs` runs, default 5); compared with the median request. Advice only when it reduces the request (memory by at least 1 GB, time by more than half). Sorted by wasted core-hours.
 
 ## Components
 

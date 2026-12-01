@@ -64,6 +64,14 @@ DEFAULT_SETTINGS = {"min_runs": 3, "time_min_runs": 5, "memory_margin": 1.25,
                     "memory_confidence_share": MEMORY_CONFIDENCE_SHARE}
 INT_SETTINGS = ("min_runs", "time_min_runs")
 SETTINGS = dict(DEFAULT_SETTINGS)
+# --mem advice never goes below this (v0.39, Kelvin2 GPU test): a job that peaked at 6M was told --mem=8M, which
+# saves nothing worth having and leaves no room for a slightly bigger input or a library loading
+MIN_MEM_ADVICE_MB = 1024
+
+
+def _mem_advice(peak_mb, margin):
+    """Advised --mem in MB: peak x margin, rounded up, at least MIN_MEM_ADVICE_MB."""
+    return max(MIN_MEM_ADVICE_MB, int(ceil(peak_mb * margin)))
 
 
 def load_settings(text):
@@ -562,7 +570,7 @@ def summarize_profiles(results, min_runs=None):
         p_cores = percentile(cores, 90) if len(cores) >= min_runs else None
         cpus_need = max(1, int(ceil(p_cores * 1.2))) if p_cores is not None else None
         p_rss = max(rss) if len(rss) >= min_runs else None
-        mem_need = int(ceil(p_rss * 1.5)) if p_rss is not None else None
+        mem_need = _mem_advice(p_rss, 1.5) if p_rss is not None else None
         mem_req = percentile(req, 50)
         p_el = percentile(el, 95) if len(el) >= time_min_runs else None
         time_need = int(ceil(p_el * 1.5 / 900.0)) * 900 if p_el is not None else None
@@ -780,7 +788,7 @@ def analyze_job(job):
             recommendations.append(f"CPU efficiency is {cpu_efficiency:.1f}%: request --cpus-per-task={new_cpus} instead of {alloc_cpus}, or check the code really runs in parallel.")
     
     if completed and memory_efficiency is not None and memory_efficiency < 50:
-        new_mem = ceil(max_rss_mb * SETTINGS["memory_margin"]) if max_rss_mb is not None else None
+        new_mem = _mem_advice(max_rss_mb, SETTINGS["memory_margin"]) if max_rss_mb is not None else None
         if new_mem is not None and req_mem_mb - new_mem >= 1024:
             recommendations.append(f"Memory efficiency is {memory_efficiency:.1f}%: request --mem={new_mem}M instead"
                                    + (" (per node)." if nodes > 1 else "."))
@@ -812,7 +820,8 @@ def analyze_job(job):
         seconds = int(rounded_seconds % 60)
         new_limit_str = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
         
-        recommendations.append(f"Only {time_used:.1f}% of the time limit was used: request --time={new_limit_str} instead.")
+        if timelimit_s is not None and rounded_seconds < timelimit_s:   # never "shorten" to the same limit
+            recommendations.append(f"Only {time_used:.1f}% of the time limit was used: request --time={new_limit_str} instead.")
     
     system_ended = state.startswith(SYSTEM_END_STATES)
     if system_ended:
@@ -1040,14 +1049,14 @@ def summarize_arrays(results):
         if avg_cpu is not None and avg_cpu < 50 and cpus > 1:
             new_cpus = max(1, ceil(cpus * avg_cpu / 100 * 1.2))
             recs.append("Average CPU efficiency over %d tasks is %.1f%%: request --cpus-per-task=%d instead of %d." % (nd, avg_cpu, new_cpus, cpus))
-        if not oom and peak is not None and req_mb is not None and req_mb - ceil(peak * SETTINGS["memory_margin"]) >= 1024:
-            recs.append("Peak memory over %d tasks is %dM of %dM requested: request --mem=%dM for this array." % (nd, round(peak), round(req_mb), ceil(peak * SETTINGS["memory_margin"])))
+        if not oom and peak is not None and req_mb is not None and req_mb - _mem_advice(peak, SETTINGS["memory_margin"]) >= 1024:
+            recs.append("Peak memory over %d tasks is %dM of %dM requested: request --mem=%dM for this array." % (nd, round(peak), round(req_mb), _mem_advice(peak, SETTINGS["memory_margin"])))
         if not timeouts:
             pairs = [(t["elapsed_s"], t["time_used"]) for t in done if t["elapsed_s"] and t["time_used"] is not None]
             if pairs:
                 longest, used = max(pairs)
-                if used < 25:
-                    limit = ceil(longest * 1.5 / 900) * 900
+                limit = ceil(longest * 1.5 / 900) * 900
+                if 0 < used < 25 and limit < longest / (used / 100.0):      # only when it shortens the current limit
                     recs.append("The longest of %d tasks used %.1f%% of the time limit: request --time=%02d:%02d:00 for this array." % (nd, used, limit // 3600, (limit % 3600) // 60))
         
         entry = {"array_id": key, "name": tasks[0]["name"], "user": tasks[0].get("user", ""), "task_count": n,

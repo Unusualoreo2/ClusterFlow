@@ -1,0 +1,3 @@
+JobID|JobName|User|Partition|State|ExitCode|Submit|Eligible|Start|Elapsed|Timelimit|AllocCPUS|TotalCPU|ReqMem|MaxRSS|AllocTRES|TRESUsageInAve|TRESUsageInTot
+11183515|cf_gpu_idle|user1|k2-gpu-h100|COMPLETED|0:0|2026-12-01T13:12:54|2026-12-01T13:12:54|2026-12-01T13:39:16|00:03:00|00:15:00|2|00:00.044|4096M||billing=2,cpu=2,gres/gpu=1,mem=4096M,node=1||
+11183515.batch|batch|||COMPLETED|0:0|2026-12-01T13:39:16|2026-12-01T13:39:16|2026-12-01T13:39:16|00:03:00||2|00:00.044||5.93M|cpu=2,gres/gpu=1,mem=4096M,node=1|cpu=00:00:00,energy=0.67M,fs/disk=0.48M,gres/gpumem=0,gres/gpuutil=0,mem=5.93M,pages=0,vmem=2883.60M|cpu=00:00:00,energy=0.67M,fs/disk=0.48M,gres/gpumem=0,gres/gpuutil=0,mem=5.93M,pages=0,vmem=2883.60M
