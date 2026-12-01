@@ -1,6 +1,6 @@
 # ClusterFlow User Guide
 
-As an HPC user, you can improve your job efficiency by analyzing sacct exports.
+As an HPC user, you can improve your job efficiency by analysing sacct exports.
 
 ## Export jobs
 
@@ -39,7 +39,7 @@ If your export includes the User and Partition columns, ClusterFlow also shows t
 
 ## Queue wait
 
-The "Avg queue wait" card and the "Queue wait" column show how long jobs waited between submission and start (for example "45m" or "1d 02h"). Long waits often mean the job asked for more CPUs, memory or time than the scheduler could find quickly: requesting what the job really needs usually starts it sooner.
+The "Avg queue wait" card and the "Queue wait" column show how long jobs waited before they started (for example "45m" or "1d 02h"). The wait is counted from `Eligible` when your export has it (so holds and dependencies are left out), otherwise from submission; the report says which ("Queue wait from:"). Long waits often mean the job asked for more CPUs, memory or time than the scheduler could find quickly: requesting what the job really needs usually starts it sooner.
 
 ### Does a shorter time limit start sooner?
 
@@ -66,11 +66,13 @@ When you run the same job (same job name) at least three times, ClusterFlow also
 ClusterFlow suggests how to improve your next job:
 
 - If CPU efficiency is low (under 50%), request fewer CPUs (ClusterFlow gives the number) or check that your code really runs in parallel.
-- If memory efficiency is low (under 50%), request less memory next time: ClusterFlow gives the exact --mem value.
+- If memory efficiency is low (under 50%), request less memory next time: ClusterFlow gives the exact --mem value (peak + 25%, never below 1024M, and only when it saves at least 1 GB).
 - If memory efficiency is high (>90%), warn that the job is near its limit.
-- If time used is low, suggest a shorter time limit.
+- If time used is low (under 25%), suggest a shorter time limit: the run time + 50%, rounded up to 15 minutes, and only when that is shorter than the current limit.
+- If GPUs were mostly idle, suggest fewer GPUs (or ask whether a single-GPU job really uses its GPU).
 - If a job ran out of memory or timed out, suggest more resources. For memory, the suggestion is 1.5 times the larger of what was requested and the measured peak.
 - If a single-core job ran 10 minutes or more with the CPU busy under 25% of the time, flag that it mostly waited (files, network or sleep): worth checking it is not stuck.
+- Jobs the system ended (`PREEMPTED`, `NODE_FAIL`, `BOOT_FAIL`) are not counted as your waste and get no advice.
 - Advice never suggests less of something that already ran out: if any task of an array, or any run of a job you repeat, ran out of memory (or time), ClusterFlow will not suggest lowering memory (or time) for it.
 
 ## Ready-to-paste settings for jobs you run often
@@ -79,14 +81,16 @@ For any job you have run at least 3 times (same name), the report sizes the next
 
     Paste into your job script:
       #SBATCH --cpus-per-task=13
-      #SBATCH --mem=14160M
+      #SBATCH --mem=17700M
       #SBATCH --time=04:30:00
+
+The rules: CPUs = busy cores in 90% of runs + 20%; memory = the largest peak + 50% (never below 1024M); time = the time 95% of runs finished within + 50%, rounded up to 15 minutes, only once the job has finished at least 5 times; GPUs (GPU jobs) = busy GPUs in 90% of runs + 20%, only when fewer than you asked for.
 
 Only settings worth changing are listed. Replace the matching lines in your script; keep the others.
 
 ## Right-size a job script: `--fix-script`
 
-`python3 clusterflow.py --fix-script job.sh` finds the job name (`#SBATCH --job-name` / `-J`, else the file name), takes the typical-job advice for it (at least 3 completed runs) and writes `job.clusterflow.sh`: a copy with `--cpus-per-task`, `--mem` and `--time` set to the advised values, plus a diff of what changed. Your original is never modified. Short options (`-c 4`, `-t 1:00:00`) and trailing comments are handled; `--mem-per-cpu` is replaced by `--mem` (Slurm rejects both). Settings the script lacks are added after its last `#SBATCH` line. If the script hard-codes `OMP_NUM_THREADS=` (or MKL/OpenBLAS), you are reminded to use `$SLURM_CPUS_PER_TASK` instead.
+`python3 clusterflow.py --fix-script job.sh` finds the job name (`#SBATCH --job-name` / `-J`, else the file name), takes the typical-job advice for it (at least 3 completed runs; 5 for `--time`) and writes `job.clusterflow.sh`: a copy with `--cpus-per-task`, `--mem`, `--time` and, for GPU jobs, `--gpus` set to the advised values, plus a diff of what changed. A GPU count in `--gres=gpu:N` or `--gres=gpu:type:N` is changed in place (the GPU type and other resources are kept). Your original is never modified. Short options (`-c 4`, `-t 1:00:00`) and trailing comments are handled; `--mem-per-cpu` is replaced by `--mem` (Slurm rejects both). Settings the script lacks are added after its last `#SBATCH` line. If the script hard-codes `OMP_NUM_THREADS=` (or MKL/OpenBLAS), you are reminded to use `$SLURM_CPUS_PER_TASK` instead.
 
 ## Jobs running now: `--live`
 
@@ -124,3 +128,36 @@ python3 dist/clusterflow.py --demo
 ```
 
 It analyses a small built-in sample (made-up jobs, marked as such at the top of the report) that shows every kind of finding: wasted CPUs, memory and time, out-of-memory and timed-out jobs, idle GPUs, a job array and typical-job advice. It works anywhere Python 3.6+ runs, with no cluster or data needed, and combines with the usual options (`--anonymise`, `--json`, `--csv`, `--cpu-hour-cost`).
+
+## Options at a glance
+
+| Option | What it does |
+|---|---|
+| `FILE` or `-` | Analyse a sacct export (or read it from stdin). Without it, ClusterFlow runs sacct itself. |
+| `--days N` | Run sacct for the last N days (default 7). |
+| `--all-users` | Add `-a` to sacct (admins). |
+| `--top N` | How many jobs to list (default 5). |
+| `--json` | Print the full analysis as JSON instead of the text report. |
+| `--csv PATH`, `--html PATH` | Also write a CSV or HTML report. |
+| `--split-by-user DIR` | One HTML report per user, plus `index.html`. |
+| `--compare BEFORE` | Show what changed since an earlier export. |
+| `--anonymise` | Replace user names, job names and job IDs with neutral labels. |
+| `--cpu-hour-cost RATE`, `--gpu-hour-cost RATE`, `--currency SYMBOL` | Price the waste at your centre's rates (default currency £). |
+| `--config FILE` | Centre settings (see below). |
+| `--fix-script JOB.sh` | Write a right-sized copy of a job script. |
+| `--live`, `--live-after MIN` | Check jobs running now. |
+| `--demo` | Analyse the built-in made-up sample. |
+| `--version` | Print the version. |
+
+## For HPC teams: centre settings `--config`
+
+`--config FILE` reads a file of `key = value` lines (lines starting `#` are comments):
+
+```
+min_runs = 3                  # runs needed for typical-job advice
+time_min_runs = 5             # runs needed for typical-job --time advice
+memory_margin = 1.25          # per-job and job-array --mem advice: peak x this
+memory_confidence_share = 0.5 # below this share of jobs with memory figures, memory advice is low confidence
+```
+
+The values shown are the defaults. The report prints a "Centre settings:" line listing the settings read from the file. An unknown key or a bad value is an error, so a typo cannot be ignored silently.

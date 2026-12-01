@@ -1,6 +1,6 @@
-# ClusterFlow architecture (v0.2)
+# ClusterFlow architecture
 
-Owner of decisions: the architect. Implementation: Qwen. Every change is verified by running tests before it is accepted.
+Current version: v0.39. Section headings give the version that introduced each part. Every change is verified by running tests before it is accepted.
 
 ## Review of v0.1 (why it is being rebuilt)
 
@@ -38,10 +38,13 @@ Do **not** add `-X` (allocations only): `MaxRSS` is recorded on the job steps, s
 ## Recommendations (rules)
 
 - CPU efficiency < 50% and AllocCPUS > 1 → suggest `ceil(AllocCPUS * eff * 1.2)` CPUs (at least 1), or check the code really runs in parallel.
-- Memory efficiency < 50% → suggest `ceil(MaxRSS_MB * 1.25)` MB (at least 1024 MB).
+- Memory efficiency < 50% → suggest `ceil(MaxRSS_MB * memory_margin)` MB (`memory_margin` default 1.25; at least 1024 MB; only when it saves at least 1024 MB).
 - Memory efficiency > 90% → warn that the job is close to its memory limit.
-- Time used < 25% → suggest a time limit of `Elapsed * 1.5`, rounded up to the next 15 minutes (only when that is shorter than the current limit).
-- State `OUT_OF_MEMORY` / `TIMEOUT` → say so and suggest more memory / more time.
+- Memory efficiency > 100% on a finished job → accounting note (shared memory counted more than once), not "request more" (v0.38).
+- Time used < 25% → suggest a time limit of `Elapsed * 1.5`, rounded up to the next 15 minutes (only when that is strictly shorter than the current limit).
+- Single core, CPU busy < 25%, ran >= 10 min → "the job mostly waited" (v0.26).
+- State `OUT_OF_MEMORY` → suggest `--mem = ceil(max(MaxRSS, ReqMem) * 1.5)`; `TIMEOUT` → more time or checkpointing.
+- CPU, memory, time and GPU advice is given for `COMPLETED` jobs only.
 - Jobs that are still running (`RUNNING`, `PENDING`) are skipped.
 
 ## Group summaries (v0.3)
@@ -50,9 +53,9 @@ When the header has `User` / `Partition`, `summary.by_user` / `summary.by_partit
 
 Jobs in states RUNNING, PENDING, REQUEUED, SUSPENDED and RESIZING are skipped. Repeated header lines (joined exports) are ignored.
 
-## Queue wait (v0.5)
+## Queue wait (v0.5, Eligible from v0.33)
 
-`wait_s = Start - Submit` in seconds (timestamps `YYYY-MM-DDTHH:MM:SS`; `Unknown`/`None` or Start before Submit give no value). Summary: `avg_wait_s`, `max_wait_s`; groups: `avg_wait_s`. Bad cell values anywhere are treated as missing, never as a reason to reject the file.
+`wait_s = Start - Eligible` when `Eligible` is valid and not after `Start`, else `Start - Submit`, in seconds; `wait_from` (per job and in the summary) says which was used (timestamps `YYYY-MM-DDTHH:MM:SS`; `Unknown`/`None` or Start before Submit give no value). Summary: `avg_wait_s`, `max_wait_s`; groups: `avg_wait_s`. Bad cell values anywhere are treated as missing, never as a reason to reject the file.
 
 ## Real-world exports (v0.8)
 
@@ -70,9 +73,33 @@ GPUs come from `AllocTRES` (or `ReqTRES`): `gres/gpu=N`, or typed `gres/gpu:<typ
 
 `summary.profiles`: per (user, job name) with at least 3 COMPLETED runs: `cpus_needed = ceil(p90 busy cores x 1.2)`, `mem_needed = ceil(largest peak memory x 1.5)` (at least 1024M, as for all --mem advice), for GPU jobs `gpus_needed = ceil(p90 busy GPUs x 1.2)` (busy GPUs = gpuutil % x GPUs, advised only when fewer than requested), `time_needed = p95 run time x 1.5` rounded up to 15 minutes (only from `time_min_runs` runs, default 5); compared with the median request. Advice only when it reduces the request (memory by at least 1 GB, time by more than half). Sorted by wasted core-hours.
 
+## Data quality and accounting artefacts (v0.13-v0.38)
+
+- CPU efficiency over 150% (very short jobs) is a Slurm accounting artefact: ignored, with a note (v0.13).
+- `TIMEOUT` jobs with < 1 s TotalCPU after >= 60 s: CPU efficiency and waste unknown, with a note (v0.38).
+- `PREEMPTED`, `NODE_FAIL`, `BOOT_FAIL` (`SYSTEM_END_STATES`): efficiencies kept, 0 wasted core-hours, no advice, left out of "What to fix first"; `system_ended` per job, `system_ended_count` in the summary (v0.31).
+- Requeued jobs: only the last attempt is kept; `attempts` per job, `requeued_count` in the summary (v0.32).
+- `summary.data_quality`: share of jobs with usable CPU, memory and time figures; memory advice is marked low confidence when under `memory_confidence_share` (default 0.5) of jobs have memory figures (v0.34).
+- `summary.outcomes` (completed, failed, cancelled, out of memory, timed out, ended by system, other) and `top_exit_codes` (top 3 non-zero exit codes of FAILED jobs); `exit_code` per job (v0.36).
+- Advice never lowers memory (or time) for a job array or typical job where any task or run already ran out of it (v0.24).
+
+## MPI and multi-node jobs (v0.38)
+
+Step CPU time lost by Slurm (remote `orted` steps under mpirun, rank steps under srun) is recovered from `TRESUsageInTot` `cpu=` (else Ave x NTasks), only for steps with < 1 min TotalCPU. Memory is compared per node (ReqMem / nodes). Steps with several tasks per node get an upper-bound estimate (largest task x tasks per node) and a "keep --mem" message, never a cut. Multi-node CPU advice names `--nodes` / `--ntasks`.
+
+## Centre settings (v0.37, v0.39)
+
+`--config FILE`, `key = value` lines (`analysis.load_settings`, `apply_settings`, `SETTINGS`): `min_runs` (3), `time_min_runs` (5), `memory_margin` (1.25), `memory_confidence_share` (0.5). Unknown keys and out-of-range values are errors.
+
+## Job scripts and running jobs (v0.38)
+
+- `--fix-script JOB.sh` (also `POST /api/fix-script`): finds the job name, applies the typical-job `#SBATCH` lines and writes `JOB.clusterflow.sh` with a diff. Rewrites `--cpus-per-task`/`-c`, `--mem`/`--mem-per-cpu`, `--time`/`-t`, `--gpus`/`-G` and the count in `--gres=gpu[:type]:N`; adds missing settings after the last `#SBATCH` line; warns about hard-coded `OMP_NUM_THREADS` (or MKL/OpenBLAS).
+- `--live [--live-after MIN]`: running jobs from `squeue`, requests from `sacct`, usage so far from `sstat` (`analysis.analyze_live`). Verdicts: may be stuck (< 5% CPU), CPUs mostly idle, memory >= 90%.
+
 ## Components
 
 - `backend/analysis.py`: pure Python standard library, no pandas. Parsing, metrics and recommendations. Fully unit-tested.
-- `backend/main.py`: FastAPI. `POST /api/analyze` (file upload) returns JSON. `GET /` serves `frontend/index.html`.
+- `backend/clusterflow_cli.py`: command line (text, HTML, CSV and JSON reports, demo data, `--fix-script`, `--live`); bundled with the engine into `dist/clusterflow.py` by `scripts/build_bundle.py`.
+- `backend/main.py`: FastAPI. `POST /api/analyze` (file upload), `POST /api/analyze-text`, `POST /api/report-html`, `POST /api/fix-script`, `GET /api/example`, `GET /api/health`. `GET /` serves `frontend/index.html`.
 - `frontend/index.html`: upload, summary cards and a per-job table.
 - `tests/`: pytest, run with `python -m pytest`.

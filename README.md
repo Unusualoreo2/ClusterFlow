@@ -41,7 +41,7 @@ python3 clusterflow.py --live                  # jobs running now: flag idle or 
 sacct -P ... | python3 clusterflow.py -
 ```
 
-Other options: `--all-users` (admins: adds `-a` to sacct), `--anonymise` (no names, safe to share), `--json` (machine-readable output), `--top N`, `--version`. Run `python3 clusterflow.py --help` for all of them. No data leaves the cluster.
+Other options: `--all-users` (admins: adds `-a` to sacct), `--anonymise` (no names, safe to share), `--json` (machine-readable output), `--top N`, `--live-after MIN` (with `--live`: only judge jobs running at least MIN minutes, default 10), `--config FILE` (centre settings, see below), `--version`. Run `python3 clusterflow.py --help` for all of them. No data leaves the cluster.
 
 ## Run it with Docker
 
@@ -63,9 +63,11 @@ Analysis of the IN2P3 Computing Center 2024 job dataset (Zenodo record 18668107,
 | Wasted core-hours | 5,072,809 |
 | Out-of-memory jobs | 15,071 |
 
-December 2024 data, comprising 2,374,219 jobs, was processed in about 72 seconds. The --split-by-user option generated 383 per-user HTML reports in under 3 minutes. A pilot of ClusterFlow on QUB's Kelvin2 is planned, using the pilot kit in the pilot/ directory.
+December 2024 data, comprising 2,374,219 jobs, was processed in about 72 seconds. The --split-by-user option generated 383 per-user HTML reports in under 3 minutes.
 
-ClusterFlow has not yet been run on a live university cluster.
+ClusterFlow has been run live on QUB's Kelvin2 (29 Nov - 1 Dec 2026): the pilot kit in `pilot/` passed 6/6 and a wider sample-job suite (CPU, memory, time, arrays, MPI, GPU) passed 26/26. It has not yet been piloted by real Kelvin2 users.
+
+The typical-job rules were backtested on real job history (NREL Eagle and CC-IN2P3): see `docs/validation-eagle.md`.
 
 ## GPU jobs
 
@@ -87,6 +89,7 @@ The web app has a "Price the waste" box for the same. Wasted CPU time = allocate
 - `POST /api/analyze` accepts a sacct file upload and returns JSON
 - `POST /api/analyze-text` accepts sacct text in a JSON body and returns JSON
 - `POST /api/report-html` accepts sacct text in a JSON body and returns the self-contained HTML report
+- `POST /api/fix-script` accepts sacct text and a job script in a JSON body and returns the right-sized script
 - `GET /api/example` returns the built-in demo sample (the same data as `--demo`)
 - `GET /api/health` returns a health check
 
@@ -105,12 +108,20 @@ Per job, plus per-user and per-partition summaries (sorted by wasted core-hours)
 - Memory efficiency < 50% → suggest `ceil(MaxRSS_MB * 1.25)` MB (at least 1024 MB)
 - Memory efficiency > 90% → warn that job is close to memory limit
 - Time used < 25% → suggest a time limit of `Elapsed * 1.5`, rounded up to the next 15 minutes (only when that is shorter than the current limit)
-- State `OUT_OF_MEMORY` / `TIMEOUT` → say so and suggest more memory / more time
-- Jobs that are still running (`RUNNING`, `PENDING`) are skipped.
+- State `OUT_OF_MEMORY` / `TIMEOUT` → say so and suggest more memory (`ceil(max(MaxRSS, request) * 1.5)`) / more time
+- GPU utilisation < 50% on several GPUs → suggest `--gpus=ceil(GPUs * util * 1.2)`; < 30% on one GPU → ask whether the job really uses it
+- `--mem` advice is never below 1024 MB, and advice never lowers memory or time for a job that already ran out of it
+- Jobs that are still running (`RUNNING`, `PENDING`) are skipped; jobs ended by the system (`PREEMPTED`, `NODE_FAIL`, `BOOT_FAIL`) count no waste and get no advice.
+
+**Typical jobs.** For a job a user ran at least 3 times (same name, `COMPLETED`), the advice is sized from all runs: `--cpus-per-task = ceil(p90 busy cores * 1.2)`, `--mem = ceil(largest peak * 1.5)`, GPU jobs `--gpus = ceil(p90 busy GPUs * 1.2)`, and `--time = p95 run time * 1.5` rounded up to 15 minutes, which needs at least 5 runs. The report prints `#SBATCH` lines to paste; `--fix-script job.sh` writes them into a copy of the script (including `--gpus` or the count in `--gres=gpu:...`).
+
+## Centre settings: `--config`
+
+`--config FILE` reads `key = value` lines: `min_runs` (runs needed for typical-job advice, default 3), `time_min_runs` (runs needed for typical-job `--time` advice, default 5), `memory_margin` (per-job and array `--mem` margin, default 1.25) and `memory_confidence_share` (below this share of jobs with memory figures, memory advice is marked low confidence, default 0.5). The report lists the settings read from the file on a "Centre settings:" line.
 
 ## Queue wait time
 
-When the export includes `Submit` and `Start`, ClusterFlow also shows how long jobs waited in the queue: the average and longest wait overall, the average per user and per partition, and the wait of each job. Jobs that never started have no wait time.
+When the export includes `Submit` (or `Eligible`, which leaves out holds and dependencies) and `Start`, ClusterFlow also shows how long jobs waited in the queue: the average and longest wait overall, the average per user and per partition, and the wait of each job. Jobs that never started have no wait time.
 
 ## Tests
 
