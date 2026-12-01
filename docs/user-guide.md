@@ -92,6 +92,16 @@ Only settings worth changing are listed. Replace the matching lines in your scri
 
 `python3 clusterflow.py --fix-script job.sh` finds the job name (`#SBATCH --job-name` / `-J`, else the file name), takes the typical-job advice for it (at least 3 completed runs; 5 for `--time`) and writes `job.clusterflow.sh`: a copy with `--cpus-per-task`, `--mem`, `--time` and, for GPU jobs, `--gpus` set to the advised values, plus a diff of what changed. A GPU count in `--gres=gpu:N` or `--gres=gpu:type:N` is changed in place (the GPU type and other resources are kept). Your original is never modified. Short options (`-c 4`, `-t 1:00:00`) and trailing comments are handled; `--mem-per-cpu` is replaced by `--mem` (Slurm rejects both). Settings the script lacks are added after its last `#SBATCH` line. If the script hard-codes `OMP_NUM_THREADS=` (or MKL/OpenBLAS), you are reminded to use `$SLURM_CPUS_PER_TASK` instead.
 
+## Check a job script before you submit it: `--check-script`
+
+`python3 clusterflow.py --check-script job.sh` reads the script and lists mistakes, each with a line number and a severity:
+
+- **error**: sbatch rejects the script or silently ignores a setting in it. No `#!` first line; Windows (DOS) line breaks (fix with `dos2unix job.sh`); a byte-order mark; `#SBATCH` lines after the first command (Slurm stops reading them there); an option sbatch does not know (`--cpus-per-tasks`, with a suggestion); a stray word or unmatched quote in an `#SBATCH` line; a `--time` Slurm cannot read (`4h`); more than one of `--mem`, `--mem-per-cpu` and `--mem-per-gpu`.
+- **warning**: likely wrong or wasteful. `# SBATCH`, `#sbatch` or an indented `#SBATCH` (read as a comment); no `--time`; `OMP_NUM_THREADS` (or MKL, OpenBLAS, NumExpr) set to a number that does not match `--cpus-per-task` (use `$SLURM_CPUS_PER_TASK`); `--mem-per-cpu` x CPUs above 512 GB on one node; GPUs requested but nothing in the script looks like GPU work (asked as a question); `CUDA_VISIBLE_DEVICES` set by hand; `srun -n` / `mpirun -np` above the tasks the job asks for, or `mpirun` with no `--ntasks`; `--ntasks` above 1 with no `srun`/`mpirun` (the extra tasks sit idle); an `--output` / `--error` folder that does not exist in the folder you run the check from (Slurm does not create it; a `mkdir` inside the script is too late).
+- **note**: a job array of more than 1000 tasks with no `%N` limit.
+
+The exit code is 1 when there is an error, so you can make it a habit: `python3 clusterflow.py --check-script job.sh && sbatch job.sh`. Run it from the folder you submit from. With no export it needs no Slurm at all (it does not run sacct). Give an export too (`python3 clusterflow.py jobs.txt --check-script job.sh`) and it also looks at that job name's past runs: requests far above what the typical-job advice says (fix them with `--fix-script`), and earlier runs that ran out of memory or time with the same `--mem` / `--time` the script still asks for. `--json` prints the findings as JSON. On the web page, **Check script** next to **Right-size script** does the same (no log-folder check there).
+
 ## Jobs running now: `--live`
 
 `python3 clusterflow.py --live` looks at your running jobs (`squeue`, then `sacct` for what they asked for and `sstat` for what they have used so far). Jobs running for at least 10 minutes (`--live-after MIN`) get a verdict: almost no CPU use ("may be stuck", with the `scancel` command), CPUs mostly idle (with the core-hours that would still be wasted if it runs to its limit), or memory close to the limit. Add `--json` for machine-readable output; admins can add `--all-users`.
@@ -145,6 +155,7 @@ It analyses a small built-in sample (made-up jobs, marked as such at the top of 
 | `--cpu-hour-cost RATE`, `--gpu-hour-cost RATE`, `--currency SYMBOL` | Price the waste at your centre's rates (default currency £). |
 | `--config FILE` | Centre settings (see below). |
 | `--fix-script JOB.sh` | Write a right-sized copy of a job script. |
+| `--check-script JOB.sh` | Check a job script for mistakes before you submit it (exit code 1 on errors). |
 | `--live`, `--live-after MIN` | Check jobs running now. |
 | `--demo` | Analyse the built-in made-up sample. |
 | `--version` | Print the version. |
