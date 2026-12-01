@@ -37,6 +37,7 @@ python3 clusterflow.py jobs.txt --html report.html   # one file to open, print o
 python3 clusterflow.py --all-users --split-by-user reports/   # admins: one HTML report per user
 python3 clusterflow.py --days 30 --compare last_quarter.txt   # what improved since an earlier export
 python3 clusterflow.py --fix-script job.sh     # writes job.clusterflow.sh, right-sized from job.sh's past runs
+python3 clusterflow.py --check-script job.sh && sbatch job.sh   # check for mistakes first; exit 1 on errors
 python3 clusterflow.py --live                  # jobs running now: flag idle or stuck ones while they can be cancelled
 sacct -P ... | python3 clusterflow.py -
 ```
@@ -90,6 +91,7 @@ The web app has a "Price the waste" box for the same. Wasted CPU time = allocate
 - `POST /api/analyze-text` accepts sacct text in a JSON body and returns JSON
 - `POST /api/report-html` accepts sacct text in a JSON body and returns the self-contained HTML report
 - `POST /api/fix-script` accepts sacct text and a job script in a JSON body and returns the right-sized script
+- `POST /api/check-script` accepts a job script (and optionally sacct text) in a JSON body and returns the pre-submission findings (`severity`, `line`, `message`)
 - `GET /api/example` returns the built-in demo sample (the same data as `--demo`)
 - `GET /api/health` returns a health check
 
@@ -114,6 +116,8 @@ Per job, plus per-user and per-partition summaries (sorted by wasted core-hours)
 - Jobs that are still running (`RUNNING`, `PENDING`) are skipped; jobs ended by the system (`PREEMPTED`, `NODE_FAIL`, `BOOT_FAIL`) count no waste and get no advice.
 
 **Typical jobs.** For a job a user ran at least 3 times (same name, `COMPLETED`), the advice is sized from all runs: `--cpus-per-task = ceil(p90 busy cores * 1.2)`, `--mem = ceil(largest peak * 1.5)`, GPU jobs `--gpus = ceil(p90 busy GPUs * 1.2)`, and `--time = p95 run time * 1.5` rounded up to 15 minutes, which needs at least 5 runs. The report prints `#SBATCH` lines to paste; `--fix-script job.sh` writes them into a copy of the script (including `--gpus` or the count in `--gres=gpu:...`).
+
+**Before you submit.** `--check-script job.sh` reads a job script and reports mistakes with a line number: settings sbatch rejects or silently ignores (`#SBATCH` lines after the first command, `# SBATCH` / `#sbatch` typos, misspelt options, an unreadable `--time`, `--mem` together with `--mem-per-cpu`, no `#!` line, Windows line breaks), thread counts that do not match `--cpus-per-task`, GPUs requested but apparently unused, `srun` / `mpirun` task counts above `--ntasks`, `--ntasks` with no launcher, and a missing log folder. Exit code 1 on any error, so `python3 clusterflow.py --check-script job.sh && sbatch job.sh` submits only clean scripts. Given an export as well, it also compares the script with that job name's past runs (oversized requests, and runs that ran out of memory or time with the same request). It never runs sacct by itself.
 
 ## Centre settings: `--config`
 

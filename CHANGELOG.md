@@ -2,6 +2,11 @@
 
 All notable changes to ClusterFlow. Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `--check-script JOB.sh`: checks a job script for common mistakes before you submit it, with line numbers: settings sbatch rejects or silently ignores (`#SBATCH` after the first command, `# SBATCH` typos, misspelt options, bad `--time`, two memory options, no `#!`, Windows line breaks), thread counts that do not match `--cpus-per-task`, GPUs that look unused, `srun`/`mpirun` task counts, idle `--ntasks`, missing log folders. Exit code 1 on errors (`--check-script job.sh && sbatch job.sh`). With an export it also checks the job name's past runs (oversized requests, repeated out-of-memory or timeout with the same request). Also `POST /api/check-script` and a **Check script** button on the web page.
+
 ## [0.39] - 2026-12-01
 
 ### Changed

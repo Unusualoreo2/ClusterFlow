@@ -1733,6 +1733,7 @@ import csv
 import copy
 import html
 import re
+import difflib
 
 
 
@@ -2493,6 +2494,526 @@ def write_user_reports(text, args, cluster_summary):
     print("clusterflow: wrote %d per-user reports to %s" % (len(per_user), args.split_by_user), file=sys.stderr)
 
 
+# ---- --check-script: pre-submission checks of a job script ------------------------------------------------------
+# Static checks follow sbatch's own rules (src/sbatch/opt.c and sbatch.c): '#SBATCH' must start in column 1; sbatch
+# stops reading directives at the first line whose first non-blank character is not '#'; arguments split on blanks,
+# quotes group, an unquoted '#' starts a comment; the script must start with '#!' and contain no '\r\n'.
+_SBATCH_LONG = set("""account acctg-freq array batch bb bbf begin chdir cluster-constraint clusters comment
+    consolidate-segments constraint container container-id contiguous core-spec cores-per-socket cpu-freq cpus-per-gpu
+    cpus-per-task deadline delay-boot dependency distribution error exclude exclusive export export-file extra
+    extra-node-info get-user-env gid gpu-bind gpu-freq gpus gpus-per-node gpus-per-socket gpus-per-task gres gres-flags
+    help hint hold ignore-pbs immediate input job-name kill-on-invalid-dep kv layout licenses mail-type mail-user max-pids
+    mcs-label mem mem-bind mem-per-cpu mem-per-gpu mem-update mincpus network nice no-kill no-requeue nodefile nodelist
+    nodes ntasks ntasks-per-core ntasks-per-gpu ntasks-per-node ntasks-per-socket oom-kill-step open-mode output
+    overcommit oversubscribe parsable partition power prefer priority profile propagate qos quiet reboot requeue
+    reservation resv-ports segment signal sockets-per-node spread-job stepmgr switches test-only thread-spec
+    threads-per-core time time-min tmp tres-bind tres-per-task uid usage use-min-nodes verbose version wait
+    wait-all-nodes wckey wrap""".split())
+# Long options that take no value in the space form ('--exclusive' / '--no-kill' / '--get-user-env' take one only with '=')
+_SBATCH_FLAGS = set("""contiguous exclusive get-user-env help hold ignore-pbs immediate no-kill no-requeue overcommit
+    oversubscribe parsable quiet reboot requeue spread-job test-only usage use-min-nodes verbose version wait
+    wait-all-nodes kill-on-invalid-dep stepmgr""".split())
+_SBATCH_SHORT = {"A": "account", "a": "array", "b": "begin", "B": "extra-node-info", "c": "cpus-per-task",
+                 "C": "constraint", "d": "dependency", "D": "chdir", "e": "error", "F": "nodefile", "G": "gpus",
+                 "i": "input", "J": "job-name", "L": "licenses", "m": "distribution", "M": "clusters", "n": "ntasks",
+                 "N": "nodes", "o": "output", "p": "partition", "q": "qos", "S": "core-spec", "t": "time",
+                 "w": "nodelist", "x": "exclude"}
+_SBATCH_SHORT_FLAGS = {"h": "help", "H": "hold", "I": "immediate", "k": "no-kill", "O": "overcommit", "Q": "quiet",
+                       "s": "oversubscribe", "v": "verbose", "V": "version", "W": "wait"}
+_THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+_TIME_FORMS = re.compile(r"^(\d+|\d+:\d+|\d+:\d+:\d+|\d+-\d+|\d+-\d+:\d+|\d+-\d+:\d+:\d+)$")
+# Anything that may use a GPU: deliberately broad, so the "is the GPU used?" question is asked only of plain scripts
+_GPU_SIGNS = re.compile(r"cuda|nvidia|nvcc|gpu|torch|tensorflow|keras|\bjax|cupy|rapids|cudf|nccl|horovod|python|"
+                        r"julia|matlab|\bgmx|gromacs|namd|\bamber|pmemd|lammps|\blmp|vasp|cp2k|alphafold|colabfold|"
+                        r"relion|cryosparc|vllm|ollama|rocm|\bhip\b|apptainer|singularity|podman|docker|enroot|"
+                        r"conda|mamba|venv|activate|deepspeed|accelerate|transformers|openmm|opencl|blender|ffmpeg",
+                        re.I)
+# Anything that may start several tasks (or use the job's CPUs in parallel some other way)
+_LAUNCH_SIGNS = re.compile(r"srun|mpirun|mpiexec|orterun|aprun|ibrun|charmrun|torchrun|horovodrun|deepspeed|"
+                           r"\bparallel\b|xargs|snakemake|nextflow|mpi|SLURM_NTASKS|SLURM_PROCID|&\s*$|\bwait\b",
+                           re.I | re.M)
+_BIG_NODE_MB = 512 * 1024      # memory on one node above which a --mem-per-cpu request is worth a second look
+_BIG_ARRAY = 1000              # array tasks above which a %N throttle is suggested
+
+
+def _sbatch_words(text):
+    """Split the text after '#SBATCH' as sbatch's get_argument() does. Returns (words, error or None)."""
+    words, cur, quote, have, i = [], [], None, False, 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            else:
+                cur.append(ch)
+        elif ch == "\\" and i + 1 < len(text):
+            i += 1
+            cur.append(text[i])
+            have = True
+        elif ch in "\"'":
+            quote, have = ch, True
+        elif ch == "#":
+            break                                          # unquoted '#': the rest of the line is a comment
+        elif ch.isspace():
+            if have:
+                words.append("".join(cur))
+            cur, have = [], False
+        else:
+            cur.append(ch)
+            have = True
+        i += 1
+    if quote:
+        return words, "unmatched %s quote" % quote
+    if have:
+        words.append("".join(cur))
+    return words, None
+
+
+def _sbatch_options(words):
+    """Yield (option name without dashes, value or None, unknown) from directive words, as sbatch's getopt reads them."""
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w.startswith("--") and len(w) > 2:
+            name, eq, value = w[2:].partition("=")
+            known = name in _SBATCH_LONG
+            if not known:
+                matches = [k for k in _SBATCH_LONG if k.startswith(name)]
+                if len(matches) == 1:                      # getopt_long accepts a unique abbreviation
+                    name, known = matches[0], True
+            if not eq:
+                value = None
+                if known and name not in _SBATCH_FLAGS and i < len(words):
+                    value, i = words[i], i + 1
+            yield name, value, not known
+        elif w.startswith("-") and len(w) > 1:
+            letter = w[1]
+            if letter in _SBATCH_SHORT:
+                value = w[2:]
+                if value.startswith("="):
+                    value = value[1:]
+                if not value and i < len(words):
+                    value, i = words[i], i + 1
+                yield _SBATCH_SHORT[letter], (value or None), False
+            elif letter in _SBATCH_SHORT_FLAGS:
+                yield _SBATCH_SHORT_FLAGS[letter], None, False
+            else:
+                yield w[1:], None, True
+        else:
+            yield None, w, False                           # not an option: sbatch stops ('Invalid directive')
+
+
+def _mem_mb(value):
+    """Slurm memory size ('4G', '500', '2T', '1.5g') in MB, or None."""
+    m = re.match(r"^(\d+(?:\.\d+)?)([KMGT]?)B?$", (value or "").strip(), re.I)
+    if not m:
+        return None
+    return float(m.group(1)) * {"K": 1.0 / 1024, "M": 1, "G": 1024, "T": 1024 * 1024, "": 1}[m.group(2).upper()]
+
+
+def _time_s(value):
+    """Slurm --time value in seconds (minutes, M:S, H:M:S, D-H, D-H:M, D-H:M:S); value must match _TIME_FORMS."""
+    if "-" in value:
+        days, rest = value.split("-", 1)
+        parts = [int(p) for p in rest.split(":")] + [0, 0]
+        return int(days) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+    parts = [int(p) for p in value.split(":")]
+    if len(parts) == 1:
+        return parts[0] * 60
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def _int(value):
+    return int(value) if value is not None and value.isdigit() else None
+
+
+def _gres_gpus(value):
+    """GPU count in a --gres value ('gpu', 'gpu:2', 'gpu:a100:4,tmp:10G'); 0 if it names no GPU."""
+    total = 0
+    for item in (value or "").split(","):
+        parts = re.sub(r"\(.*\)", "", item).split(":")
+        if parts[0] != "gpu":
+            continue
+        if len(parts) == 1 or not parts[-1].isdigit():
+            total += 1
+        else:
+            total += int(parts[-1])
+    return total
+
+
+def _launcher_tasks(segment):
+    """(launcher, task count or None, skip) for a command starting with srun / mpirun / mpiexec; skip is True when
+    the launcher's own options (oversubscribe, overcommit, its own --cpus-per-task) make a task count check unsafe."""
+    words = segment.split()
+    while words and (re.match(r"^\w+=", words[0]) or words[0] in ("time", "exec", "nohup", "command", "then", "do",
+                                                                  "else", "{", "(")):
+        words = words[1:]
+    if not words or os.path.basename(words[0]) not in ("srun", "mpirun", "mpiexec"):
+        return None, None, False
+    launcher, count, skip, prev_opt = os.path.basename(words[0]), None, False, False
+    flags = ("--exclusive", "--overlap", "-l", "--label", "-u", "--unbuffered", "-K", "--pty", "-v", "--oversubscribe",
+             "-O", "--overcommit", "--report-bindings")
+    for k, w in enumerate(words[1:], 1):
+        if not w.startswith("-"):
+            if not prev_opt or "/" in w:
+                break                                      # the program: its own options are not the launcher's
+            prev_opt = False
+            continue
+        if w in ("--oversubscribe", "-O", "--overcommit") or w.startswith(("-c", "--cpus-per-task")):
+            skip = True
+        m = re.match(r"^(?:-np|--np|--ntasks|-n)(?:=?(\S+))?$", w)
+        if m:
+            value = m.group(1) or (words[k + 1] if k + 1 < len(words) else "")
+            count = int(value) if value.isdigit() else None
+            skip = skip or count is None
+        prev_opt = w not in flags and "=" not in w
+    return launcher, count, skip
+
+
+def check_script(script_text, result=None, script_name="job.sh", user=None, dir_exists=None):
+    """Pre-submission checks of a Slurm job script (pure: no file access unless dir_exists is given).
+    Static checks need only the text; with an analysed export (result) the job name's past runs are checked too.
+    dir_exists(path) -> bool, if given, checks that relative --output/--error folders exist (the CLI passes
+    os.path.isdir: run it from the folder you submit from).
+    Returns [{"severity": "error" | "warning" | "info", "line": int or None, "message": str}], by line;
+    "error" means sbatch will reject the script or silently ignore a setting in it."""
+    findings = []
+
+    def add(severity, line, message):
+        findings.append({"severity": severity, "line": line, "message": message})
+
+    text = script_text
+    if not text.strip():
+        add("error", None, "The script is empty: sbatch rejects it ('Batch script is empty').")
+        return findings
+    if "\x00" in text:
+        add("error", None, "The script contains a NUL byte (is it a text file?): Slurm does not accept it.")
+        return findings
+    if text.startswith("﻿"):
+        add("error", 1, "The file starts with an invisible byte-order mark (saved as 'UTF-8 with BOM'), so it does not "
+                        "start with '#!' and sbatch rejects it. Save it as plain UTF-8.")
+        text = text[1:]
+    elif not text.startswith("#!"):
+        later = [i + 1 for i, line in enumerate(text.splitlines()) if line.startswith("#!")]
+        add("error", 1, "The first line must be the interpreter line, e.g. #!/bin/bash: sbatch rejects the script "
+                        "otherwise ('This does not look like a batch script')."
+                        + (" Move the #! line from line %d to line 1." % later[0] if later else ""))
+    if "\r\n" in text:
+        add("error", text[:text.index("\r\n")].count("\n") + 1,
+            "The script has Windows (DOS) line breaks: sbatch rejects it. Convert it first: dos2unix %s"
+            % (script_name or "job.sh"))
+    lines = text.replace("\r\n", "\n").split("\n")
+
+    # 1. Directives as sbatch reads them; command lines (outside here-documents) for the later checks
+    opts, first_cmd, heredoc, code = {}, None, None, []
+    for n, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if heredoc is not None:
+            if (line.lstrip("\t") if heredoc[1] else line) == heredoc[0]:
+                heredoc = None
+            continue
+        if line.startswith("#SBATCH"):
+            if first_cmd is not None:
+                add("error", n, "Slurm ignores this #SBATCH line: it comes after the first command (line %d: %s). "
+                                "Move all #SBATCH lines above the first command."
+                    % (first_cmd, lines[first_cmd - 1].strip()[:40]))
+                continue
+            words, error = _sbatch_words(line[len("#SBATCH"):])
+            if error:
+                add("error", n, "sbatch stops at this line: %s." % error)
+                continue
+            any_unknown = False
+            for name, value, unknown in _sbatch_options(words):
+                if name is None:
+                    if not any_unknown and value not in ("hetjob", "packjob"):
+                        add("error", n, "sbatch stops at '%s' on this line ('Invalid directive found in batch "
+                                        "script'): it is not an option. Quote values that contain spaces." % value)
+                    break
+                any_unknown = any_unknown or unknown
+                if unknown:
+                    close = difflib.get_close_matches(name, _SBATCH_LONG, 1, 0.85)
+                    if close and "_" not in name:
+                        add("error", n, "sbatch does not know --%s (did you mean --%s?): it stops with "
+                                        "'unrecognized option'." % (name, close[0]))
+                    continue
+                opts[name] = (value, n)
+            continue
+        if stripped.startswith("#"):
+            if first_cmd is None and re.match(r"\s+#SBATCH\s", line):
+                add("warning", n, "Slurm ignores this line: #SBATCH must start at the very beginning of the line "
+                                  "(remove the spaces before it).")
+            elif re.match(r"#\s*sbatch\s+-", stripped, re.I) and not stripped.startswith("#SBATCH"):
+                add("warning", n, "'%s' is not read by Slurm: only '#SBATCH' (capitals, no space after #) is. Fix it "
+                                  "if this setting is meant to apply." % " ".join(stripped.split()[:2])
+                    if re.match(r"#\s+SBATCH", stripped) else
+                    "'%s' is not read by Slurm: only '#SBATCH' (capitals, no space after #) is. Fix it if this "
+                    "setting is meant to apply." % stripped.split()[0])
+            continue
+        if not stripped:
+            continue
+        if first_cmd is None:
+            first_cmd = n
+        cmd = re.sub(r"(^|\s)#.*$", "", line)
+        code.append((n, cmd))
+        h = re.search(r"<<(-?)\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", cmd)
+        if h and "<<<" not in cmd:
+            heredoc = (h.group(2), bool(h.group(1)))
+
+    def opt(name):
+        return opts.get(name, (None, None))
+
+    run_text = "\n".join(l for l in lines if not l.lstrip().startswith("#"))   # commands and here-documents
+    cpus = _int(opt("cpus-per-task")[0])
+    ntasks = _int(opt("ntasks")[0])
+    per_node = _int(opt("ntasks-per-node")[0])
+    nodes_v = opt("nodes")[0]
+    nodes = _int(nodes_v)
+    if ntasks is not None:
+        tasks = ntasks
+    elif per_node is not None:
+        tasks = per_node * nodes if nodes is not None else (per_node if nodes_v is None else None)
+    elif nodes_v is None:
+        tasks = 1
+    else:
+        tasks = nodes                                     # one task per node by default; None for a range
+    task_opts = [o for o in ("ntasks", "ntasks-per-node") if o in opts]
+    cpu_unknown = any(o in opts for o in ("exclusive", "cpus-per-gpu", "mincpus", "ntasks-per-core",
+                                          "ntasks-per-socket", "ntasks-per-gpu"))
+
+    # 2. --time
+    time_v, time_line = opt("time")
+    if "time" not in opts:
+        add("warning", None, "No --time: the job gets the partition's default time limit, which may be far longer "
+                             "than needed (longer queue waits) or too short (the job is killed). Set --time.")
+    elif time_v is not None and not _TIME_FORMS.match(time_v) and time_v.upper() not in ("INFINITE", "UNLIMITED"):
+        add("error", time_line, "--time=%s is not a time Slurm understands (sbatch stops with 'Invalid time "
+                                "limit'): use minutes, HH:MM:SS or D-HH:MM:SS, e.g. --time=02:30:00." % time_v)
+
+    # 3. Memory
+    mem_opts = [o for o in ("mem", "mem-per-cpu", "mem-per-gpu") if o in opts]
+    if len(mem_opts) > 1:
+        add("error", max(opts[o][1] for o in mem_opts),
+            "--%s are all set: Slurm rejects a job with more than one of --mem, --mem-per-cpu and --mem-per-gpu. "
+            "Keep one." % " and --".join(mem_opts) if len(mem_opts) > 2 else
+            "--%s and --%s are both set: Slurm rejects a job with more than one of --mem, --mem-per-cpu and "
+            "--mem-per-gpu. Keep one." % tuple(mem_opts))
+    mpc_v, mpc_line = opt("mem-per-cpu")
+    mpc = _mem_mb(mpc_v)
+    if mpc and tasks and nodes_v in (None, "1") and not cpu_unknown:
+        n_cpus = (cpus or 1) * tasks
+        if mpc * n_cpus > _BIG_NODE_MB:
+            add("warning", mpc_line, "--mem-per-cpu=%s x %d CPUs = %dG on one node: few nodes have that much "
+                                     "memory, so the job may wait for ever or be rejected. Did you mean --mem=%s "
+                                     "(for the whole job)?" % (mpc_v, n_cpus, round(mpc * n_cpus / 1024), mpc_v))
+
+    # 4. Thread counts against --cpus-per-task
+    if not cpu_unknown and (cpus is not None or not task_opts):
+        c = cpus or 1
+        pattern = re.compile(r"(?:^|[\s;&|(])(?:export\s+)?(%s)=([\"']?)(\d+)\2(?=$|[\s;&|)])|"
+                             r"\bsetenv\s+(%s)\s+(\d+)\b" % ("|".join(_THREAD_VARS), "|".join(_THREAD_VARS)))
+        for n, cmd in code:
+            for m in pattern.finditer(cmd):
+                var, k = (m.group(1), int(m.group(3))) if m.group(1) else (m.group(4), int(m.group(5)))
+                if k > c or 1 < k < c:
+                    add("warning", n, "%s=%d but the job has %s: %s. Use %s=$SLURM_CPUS_PER_TASK so it always "
+                                      "matches."
+                        % (var, k, "--cpus-per-task=%d" % c if cpus else "no --cpus-per-task (1 CPU)",
+                           "%d threads will share %d CPU%s and run slower" % (k, c, "s" if c > 1 else "")
+                           if k > c else "%d of the %d CPUs will sit idle" % (c - k, c), var))
+
+    # 5. GPUs
+    gpu_opts = [o for o in ("gpus", "gpus-per-node", "gpus-per-task", "gpus-per-socket") if o in opts]
+    if _gres_gpus(opt("gres")[0]):
+        gpu_opts.append("gres")
+    if gpu_opts and not _GPU_SIGNS.search(run_text):
+        o = gpu_opts[0]
+        add("warning", opts[o][1], "The job asks for GPUs (--%s=%s), but nothing in the script looks like GPU work "
+                                   "(no CUDA module, nvidia-smi, Python, PyTorch/TensorFlow or GPU application). Does "
+                                   "your program really use the GPU? An idle GPU is the most expensive waste."
+            % (o, opts[o][0]))
+    for n, cmd in code:
+        m = re.search(r"\bCUDA_VISIBLE_DEVICES=([\"']?)(\d+(?:,\d+)*)\1(?=$|[\s;&|])", cmd)
+        if m:
+            add("warning", n, ("CUDA_VISIBLE_DEVICES is set by hand (%s): Slurm already sets it to the GPUs it gave "
+                               "this job, and a fixed value can point at GPUs you did not get. Remove it."
+                               if gpu_opts else
+                               "CUDA_VISIBLE_DEVICES is set by hand (%s) but the job asks for no GPUs (--gpus or "
+                               "--gres=gpu), so it gets none. Request GPUs and remove this setting.") % m.group(2))
+
+    # 6. Parallel launchers against the tasks the job asks for
+    launches = []
+    for n, cmd in code:
+        for segment in re.split(r"&&|\|\||;|\||&", cmd):
+            launcher, count, skip = _launcher_tasks(segment.strip())
+            if launcher:
+                launches.append((n, launcher, count, skip))
+    if tasks is not None and not cpu_unknown and "overcommit" not in opts and "oversubscribe" not in opts:
+        for n, launcher, count, skip in launches:
+            limit = tasks * (cpus or 1) if launcher == "srun" else tasks
+            if count is not None and not skip and count > limit:
+                add("warning", n, "%s starts %d tasks but the job asks for %s: %s. Set --ntasks=%d."
+                    % (launcher, count, "--ntasks=%d" % tasks if task_opts or nodes_v else "1 task (no --ntasks)",
+                       "the step will fail ('More processors requested than permitted') or wait"
+                       if launcher == "srun" else "it will fail ('not enough slots') or overload the CPUs", count))
+    if not task_opts and nodes_v in (None, "1"):
+        for n, launcher, count, skip in launches:
+            if launcher != "srun" and count is None and not skip:
+                add("warning", n, "%s is used but the job sets no --ntasks, so Slurm gives it 1 task and %s starts "
+                                  "1 process. Set --ntasks (or --ntasks-per-node) to the number of MPI processes."
+                    % (launcher, launcher))
+                break
+    if tasks and tasks > 1 and not _LAUNCH_SIGNS.search(run_text):
+        o = task_opts[0] if task_opts else "nodes"
+        add("warning", opts[o][1], "The job asks for %d tasks (--%s=%s) but never starts them (no srun or mpirun): "
+                                   "the script runs once and the other tasks' CPUs%s sit idle. For a multithreaded "
+                                   "program use --cpus-per-task instead; for MPI start it with srun."
+            % (tasks, o, opts[o][0], " and nodes" if (nodes or 1) > 1 else ""))
+
+    # 7. Job arrays and log folders
+    array_v, array_line = opt("array")
+    if array_v and "%" not in array_v:
+        count = 0
+        for part in array_v.split(","):
+            m = re.match(r"^(\d+)(?:-(\d+)(?::(\d+))?)?$", part.strip())
+            if not m:
+                count = 0
+                break
+            lo, hi, step = int(m.group(1)), int(m.group(2) or m.group(1)), int(m.group(3) or 1)
+            count += (hi - lo) // max(step, 1) + 1 if hi >= lo else 0
+        if count > _BIG_ARRAY:
+            add("info", array_line, "--array=%s starts %d tasks with no limit on how many run at once: a %%N "
+                                    "throttle (e.g. --array=%s%%50) spares the queue and shared file systems."
+                % (array_v, count, array_v))
+    if dir_exists is not None:
+        chdir = opt("chdir")[0]
+        for o in ("output", "error"):
+            value, n = opt(o)
+            folder = os.path.dirname(value or "")
+            if not folder or os.path.isabs(folder) or any(ch in value for ch in "$~`") or "%" in folder:
+                continue
+            if chdir and any(ch in chdir for ch in "%$~`"):
+                continue
+            if not dir_exists(os.path.join(chdir, folder) if chdir else folder):
+                made = [k for k, c in code if re.search(r"\bmkdir\b.*(\s|/)%s/?(\s|$)" % re.escape(folder), c)]
+                add("warning", n, "The folder '%s' for --%s does not exist here: Slurm does not create it, and the "
+                                  "job fails at once without a log. Run 'mkdir -p %s' before sbatch%s."
+                    % (folder, o, folder, " (the mkdir on line %d runs too late: Slurm opens the log before the "
+                                          "script starts)" % made[0] if made else ""))
+
+    if result is not None:
+        findings += _history_checks(script_text, result, script_name, user, opts, cpus, tasks, task_opts)
+    findings.sort(key=lambda f: (f["line"] is None, f["line"] or 0))
+    return findings
+
+
+def _history_checks(script_text, result, script_name, user, opts, cpus, tasks, task_opts):
+    """Findings from the job name's past runs: typical-job advice not yet applied, and repeated OOM / TIMEOUT runs
+    with a request no bigger than theirs."""
+    out = []
+    name = script_job_name(script_text, script_name or "job.sh")
+    jobs = [j for j in result["jobs"] if j.get("name") == name]
+    profiles = [p for p in result["summary"].get("profiles", []) if p["name"] == name]
+    if user:
+        jobs = [j for j in jobs if j.get("user") == user] or jobs
+        profiles = [p for p in profiles if p["user"] == user] or profiles
+    users = sorted(set(j.get("user", "") for j in jobs))
+    if len(users) > 1:
+        # Never judge one person's script by someone else's runs
+        return [{"severity": "info", "line": None,
+                 "message": "Several users run jobs named '%s' (%s): past runs not checked (export one user's jobs "
+                            "with sacct -u USER)." % (name, ", ".join(users))}]
+    if not jobs:
+        return [{"severity": "info", "line": None, "message": "No past runs of '%s' in the export." % name}]
+    fix = "Run --fix-script %s to apply it." % os.path.basename(script_name or "job.sh")
+    mem_v, mem_line = opts.get("mem", (None, None))
+    mem = _mem_mb(mem_v)
+    mpc_v, mpc_line = opts.get("mem-per-cpu", (None, None))
+    if mem is None and _mem_mb(mpc_v) and tasks:
+        mem, mem_line = _mem_mb(mpc_v) * (cpus or 1) * tasks, mpc_line
+    time_v, time_line = opts.get("time", (None, None))
+    time_s = _time_s(time_v) if time_v and _TIME_FORMS.match(time_v) else None
+    gpus_v, gpus_line = opts.get("gpus", (None, None))
+    gpus = _int(gpus_v.rsplit(":", 1)[-1]) if gpus_v else None
+    if gpus is None and "gres" in opts:
+        gpus, gpus_line = _gres_gpus(opts["gres"][0]), opts["gres"][1]
+    single_node = all((j.get("nodes") or 1) <= 1 for j in jobs)
+
+    for state, label, asked, unit, key, line in (
+            ("OUT_OF_MEMORY", "ran out of memory", mem, "mem", "req_mem_mb", mem_line),
+            ("TIMEOUT", "ran out of time", time_s, "time", "timelimit_s", time_line)):
+        failed = [j for j in jobs if j["state"].startswith(state)]
+        if not failed or (unit == "mem" and (not single_node or "mem-per-gpu" in opts)):
+            continue
+        if unit == "time" and asked is None and "time" in opts:
+            continue                                       # INFINITE or unreadable: reported above
+        runs = "%d past run%s of '%s'" % (len(failed), "s" if len(failed) > 1 else "", name)
+        limits = [j[key] for j in failed if j.get(key)]
+        if asked is None:
+            msg = "%s %s, and this script sets no --%s, so it gets the same default. Ask for more." % (runs, label,
+                                                                                                    unit)
+        elif limits and asked <= max(limits):
+            shown = (lambda v: "%dM" % round(v)) if unit == "mem" else _slurm_time
+            msg = ("%s %s with --%s=%s; this script still asks for %s. Ask for more (or find out why it needs more)."
+                   % (runs, label, unit, shown(max(limits)), shown(asked)))
+        else:
+            continue
+        out.append({"severity": "warning", "line": line, "message": msg})
+
+    if len(profiles) != 1 or not profiles[0]["sbatch"]:
+        return out
+    p = profiles[0]
+    advised = " ".join(p["sbatch"])
+    runs = "the %d past runs of '%s'" % (p["runs"], name)
+    if "--cpus-per-task=" in advised and not task_opts and (cpus or 1) > p["cpus_needed"]:
+        out.append({"severity": "warning", "line": opts.get("cpus-per-task", (None, None))[1],
+                    "message": "This script asks for %d CPUs, but %s need only --cpus-per-task=%d (busy cores in 90%% "
+                               "of runs + 20%%). %s" % (cpus or 1, runs, p["cpus_needed"], fix)})
+    if "--mem=" in advised and mem is not None and mem > p["mem_needed_mb"]:
+        out.append({"severity": "warning", "line": mem_line,
+                    "message": "This script asks for %dM of memory, but %s need only --mem=%dM (largest peak + 50%%). "
+                               "%s" % (round(mem), runs, p["mem_needed_mb"], fix)})
+    if "--time=" in advised and time_s is not None and time_s > p["time_needed_s"]:
+        out.append({"severity": "warning", "line": time_line,
+                    "message": "This script asks for --time=%s, but %s need only --time=%s (95%% of run times + 50%%). "
+                               "%s" % (time_v, runs, _slurm_time(p["time_needed_s"]), fix)})
+    if "--gpus=" in advised and gpus and gpus > p["gpus_needed"] and not any(o.startswith("gpus-per-") for o in opts):
+        out.append({"severity": "warning", "line": gpus_line,
+                    "message": "This script asks for %d GPUs, but %s kept at most %d busy: --gpus=%d is enough. %s"
+                               % (gpus, runs, p["gpus_needed"], p["gpus_needed"], fix)})
+    return out
+
+
+def check_script_report(findings, script_path):
+    """Text for --check-script: a count line, then one line per finding."""
+    if not findings:
+        return "%s: no problems found." % script_path
+    counts = []
+    for severity, word in (("error", "error"), ("warning", "warning"), ("info", "note")):
+        n = sum(1 for f in findings if f["severity"] == severity)
+        if n:
+            counts.append("%d %s%s" % (n, word, "s" if n > 1 else ""))
+    lines = ["%s: %s" % (script_path, ", ".join(counts))]
+    for f in findings:
+        lines.append("  %-8s %-8s %s" % ("ERROR" if f["severity"] == "error" else f["severity"],
+                                         "line %d" % f["line"] if f["line"] else "", f["message"]))
+    if any(f["severity"] == "error" for f in findings):
+        lines.append("Fix the errors before you submit: sbatch would reject this script or ignore settings in it.")
+    return "\n".join(lines)
+
+
+def check_script_file(script_path, result=None, user=None):
+    """Read a job script as bytes (keeping CRLF and any BOM, which sbatch rejects) and check it."""
+    try:
+        with open(script_path, "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        fail("cannot read %s: %s" % (script_path, e))
+    return check_script(raw.decode("utf-8", "replace"), result, script_path, user, os.path.isdir)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="clusterflow",
@@ -2502,6 +3023,7 @@ def main(argv=None):
                "  python3 clusterflow.py                            your jobs of the last 7 days\n"
                "  python3 clusterflow.py jobs.txt --html report.html\n"
                "  python3 clusterflow.py --fix-script job.sh            right-size a job script from its past runs\n"
+               "  python3 clusterflow.py --check-script job.sh && sbatch job.sh   check a script before submitting\n"
                "  python3 clusterflow.py --live                         check jobs that are running now\n"
                "  python3 clusterflow.py --all-users --split-by-user reports/   (admins)",
         formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2530,6 +3052,10 @@ def main(argv=None):
                         help="write JOB.clusterflow.sh: a copy of your job script with --cpus-per-task, --mem, --time "
                              "and GPUs (--gpus or --gres=gpu) set from the typical-job advice for its job name "
                              "(the original is not changed)")
+    parser.add_argument("--check-script", metavar="JOB.sh",
+                        help="check a job script for common mistakes before you submit it (exit code 1 if sbatch "
+                             "would reject it or ignore settings); with a sacct export FILE, also check it against "
+                             "that job name's past runs. Runs no sacct by itself")
     parser.add_argument("--live", action="store_true",
                         help="check jobs that are running now (squeue + sstat): flag idle or stuck jobs while "
                              "they can still be cancelled")
@@ -2558,6 +3084,10 @@ def main(argv=None):
         jobs = analyze_live(sacct, sstat, args.live_after * 60) if sacct else []
         print(json.dumps(jobs, indent=2) if args.json else live_report(jobs, args.live_after))
         return 0
+    if args.check_script and not args.demo and args.file is None and args.days is None:
+        findings = check_script_file(args.check_script)
+        print(json.dumps(findings, indent=2) if args.json else check_script_report(findings, args.check_script))
+        return 1 if any(f["severity"] == "error" for f in findings) else 0
     text = DEMO_SACCT if args.demo else read_input(args)
     try:
         result = analyze(text)
@@ -2583,6 +3113,10 @@ def main(argv=None):
         except ValueError as e:
             fail("%s: %s" % (args.compare, e))
         result["comparison"] = {"before": comparison_metrics(before), "after": comparison_metrics(result)}
+    if args.check_script:
+        findings = check_script_file(args.check_script, result, None if args.anonymise else os.environ.get("USER"))
+        print(json.dumps(findings, indent=2) if args.json else check_script_report(findings, args.check_script))
+        return 1 if any(f["severity"] == "error" for f in findings) else 0
     if args.fix_script:
         print(fix_script_report(result, args.fix_script, None if args.anonymise else os.environ.get("USER")))
     elif args.json:

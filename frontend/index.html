@@ -438,11 +438,16 @@
         <div class="fix-script-box" id="fixScriptBox">
             <h3>Right-size a job script</h3>
             <p>Paste a job script you run often. ClusterFlow sets <code>--cpus-per-task</code>, <code>--mem</code>,
-                <code>--time</code> and GPUs from that job's past runs above (matched by <code>--job-name</code>, or the file name).</p>
+                <code>--time</code> and GPUs from that job's past runs above (matched by <code>--job-name</code>, or the file name).
+                <b>Check script</b> looks for mistakes before you submit it (settings Slurm would reject or ignore, thread
+                and task counts, unused GPUs, past out-of-memory or timed-out runs).</p>
             <input type="file" id="fixScriptFile" accept=".sh,.slurm,.sbatch,.txt">
             <input type="text" id="fixScriptUser" placeholder="User (only if several users share the job name)">
             <textarea id="fixScriptInput" placeholder="#!/bin/bash&#10;#SBATCH --job-name=my_job&#10;..."></textarea>
             <button class="analyze-btn" id="fixScriptBtn">Right-size script</button>
+            <button class="analyze-btn" id="checkScriptBtn" title="Look for mistakes before you submit (sbatch rules, threads, GPUs, tasks, past failures)">Check script</button>
+            <p id="checkScriptMessage"></p>
+            <ul id="checkScriptFindings" class="recommendations-list"></ul>
             <p id="fixScriptMessage"></p>
             <ul id="fixScriptRecs" class="recommendations-list"></ul>
             <pre id="fixScriptDiff" class="fix-script-diff" style="display:none"></pre>
@@ -998,6 +1003,38 @@
                             document.body.removeChild(link);
                             URL.revokeObjectURL(url);
                         };
+                    })
+                    .catch(error => showError(error.message));
+            };
+
+            // Check a job script before submitting it (POST /api/check-script); shown with textContent only
+            document.getElementById('checkScriptBtn').onclick = function () {
+                const message = document.getElementById('checkScriptMessage');
+                const list = document.getElementById('checkScriptFindings');
+                fetch('/api/check-script', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({text: lastText, script: fixScriptInput.value, filename: fixScriptName,
+                                          user: document.getElementById('fixScriptUser').value.trim()})
+                })
+                    .then(response => response.json().then(body => {
+                        if (!response.ok) throw new Error(body.detail || 'Could not check the script');
+                        return body;
+                    }))
+                    .then(check => {
+                        const c = check.counts;
+                        message.textContent = check.findings.length
+                            ? c.error + ' error(s), ' + c.warning + ' warning(s), ' + c.info + ' note(s)' +
+                              (c.error ? ': fix the errors before you submit.' : '.')
+                            : 'No problems found.';
+                        list.textContent = '';
+                        check.findings.forEach(f => {
+                            const li = document.createElement('li');
+                            li.textContent = (f.severity === 'error' ? 'ERROR' : f.severity) +
+                                (f.line ? ' (line ' + f.line + ')' : '') + ': ' + f.message;
+                            if (f.severity === 'error') li.style.color = '#c0392b';
+                            list.appendChild(li);
+                        });
                     })
                     .catch(error => showError(error.message));
             };

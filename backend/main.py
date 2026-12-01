@@ -2,7 +2,7 @@ from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pathlib import Path
 from analysis import analyze
-from clusterflow_cli import DEMO_SACCT, fix_first, html_report, plan_fix_script
+from clusterflow_cli import DEMO_SACCT, check_script, fix_first, html_report, plan_fix_script
 from pydantic import BaseModel
 
 # Constants
@@ -94,4 +94,26 @@ async def fix_script_api(request: FixScriptIn):
     result = await _run(request.text.encode("utf-8"))
     name = request.filename.replace("\\", "/").rsplit("/", 1)[-1] or "job.sh"
     return plan_fix_script(result, request.script, name, request.user or None)
+
+
+class CheckScriptIn(BaseModel):
+    script: str                    # the job script to check before submitting it
+    text: str = ""                 # optional sacct export: adds checks against the job name's past runs
+    filename: str = "job.sh"       # used for the job name when the script has no --job-name
+    user: str = ""                 # whose runs to use when several users share the job name
+
+
+@app.post("/api/check-script")
+async def check_script_api(request: CheckScriptIn):
+    """Pre-submission checks of a job script, as the CLI's --check-script (no file system here, so log folders
+    are not checked). Returns {"findings": [{severity, line, message}], "counts": {...}, "history": bool}."""
+    if len(request.script.encode("utf-8")) > 1024 * 1024:
+        raise HTTPException(413, "The job script is larger than 1 MB.")
+    if not request.script.strip():
+        raise HTTPException(400, "The job script is empty.")
+    result = await _run(request.text.encode("utf-8")) if request.text.strip() else None
+    name = request.filename.replace("\\", "/").rsplit("/", 1)[-1] or "job.sh"
+    findings = check_script(request.script, result, name, request.user or None)
+    counts = {s: sum(1 for f in findings if f["severity"] == s) for s in ("error", "warning", "info")}
+    return {"findings": findings, "counts": counts, "history": result is not None}
 
