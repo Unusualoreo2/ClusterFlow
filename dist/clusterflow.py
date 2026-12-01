@@ -6,9 +6,11 @@
 Slurm job efficiency analysis functions.
 """
 
+import gc
 import re
 from datetime import datetime, timedelta
 from math import ceil
+from operator import itemgetter
 
 EXPORT_COMMAND = ("sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,"
                   "Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve,TRESUsageInTot > jobs.txt")
@@ -28,6 +30,8 @@ def _canonical(name):
 
 def parse_tres(text):
     """TRES string 'billing=1,cpu=4,mem=7996M,node=1' -> {'billing': '1', 'cpu': '4', ...}; {} if empty/invalid."""
+    if not text:
+        return {}
     out = {}
     for part in (text or "").split(","):
         if "=" in part:
@@ -39,6 +43,8 @@ def parse_tres(text):
 def count_gpus(tres_text):
     """Number of GPUs in a TRES string: 'gres/gpu=2' or typed 'gres/gpu:a100=2'. If both forms are listed,
     the untyped total is used (Slurm lists both for the same GPUs). 0 if none or unparseable."""
+    if not tres_text or (type(tres_text) is str and "gres/gpu" not in tres_text):
+        return 0  # fast path (v0.39): no GPU entry can be present
     tres = parse_tres(tres_text)
     try:
         if "gres/gpu" in tres:
@@ -108,15 +114,20 @@ def apply_settings(overrides):
     SETTINGS.update(overrides)
 
 
+_INF = float("inf")
+
+
 def _finite(x):
     """Return x if it is a finite number >= 0, else None."""
+    if type(x) is float:  # the usual case: no conversion needed (NaN fails both comparisons)
+        return x if 0 <= x < _INF else None
     if x is None:
         return None
     try:
         x = float(x)
     except (TypeError, ValueError, OverflowError):
         return None
-    if x != x or x in (float("inf"), float("-inf")) or x < 0:
+    if x != x or x in (_INF, -_INF) or x < 0:
         return None
     return x
 
@@ -129,9 +140,36 @@ def _safe(fn, *args):
         return None
 
 
+# Speed (v0.39): a month of a cluster repeats the same few thousand durations, sizes and timestamps, so the pure
+# text parsers below remember their results (only for str input; results are immutable). Each cache is emptied when
+# it reaches _CACHE_MAX entries, so memory stays bounded on huge exports.
+_CACHE_MAX = 200000
+_MISS = object()
+_TS_CACHE = {}
+_DURATION_CACHE = {}
+_MEM_CACHE = {}
+_REQ_MEM_CACHE = {}
+
+
+def _remember(cache, key, value):
+    if len(cache) >= _CACHE_MAX:
+        cache.clear()
+    cache[key] = value
+    return value
+
+
 def parse_timestamp(text):
     """Timestamp -> datetime, or None. Accepts sacct text ('YYYY-MM-DDTHH:MM:SS', or with a space) and Unix
     seconds as used by published datasets (returned as UTC)."""
+    if type(text) is str:
+        hit = _TS_CACHE.get(text, _MISS)
+        if hit is not _MISS:
+            return hit
+        return _remember(_TS_CACHE, text, _parse_timestamp_uncached(text))
+    return _parse_timestamp_uncached(text)
+
+
+def _parse_timestamp_uncached(text):
     text = (text or "").strip()
     if text.isdigit() and 9 <= len(text) <= 11:
         try:
@@ -168,6 +206,11 @@ _PLAIN_SECONDS = re.compile(r"^\s*\d+(\.\d+)?\s*$")
 
 def parse_duration(text):
     """Slurm duration -> seconds, or None if missing or unparseable."""
+    if type(text) is str:
+        hit = _DURATION_CACHE.get(text, _MISS)
+        if hit is not _MISS:
+            return hit
+        return _remember(_DURATION_CACHE, text, _safe(_parse_duration_unsafe, text))
     return _safe(_parse_duration_unsafe, text)
 
 
@@ -212,6 +255,11 @@ def _parse_duration_unsafe(text):
 
 def parse_mem_mb(text):
     """Memory string -> MB, or None if missing or unparseable."""
+    if type(text) is str:
+        hit = _MEM_CACHE.get(text, _MISS)
+        if hit is not _MISS:
+            return hit
+        return _remember(_MEM_CACHE, text, _safe(_parse_mem_mb_unsafe, text))
     return _safe(_parse_mem_mb_unsafe, text)
 
 
@@ -256,6 +304,12 @@ def _parse_mem_mb_unsafe(text):
 
 def parse_req_mem(text, alloc_cpus, nodes=1):
     """Requested memory -> MB (per-CPU 'c' / per-node 'n' suffix), or None if missing or unparseable."""
+    if type(text) is str and type(alloc_cpus) is int and type(nodes) is int:
+        key = (text, alloc_cpus, nodes)
+        hit = _REQ_MEM_CACHE.get(key, _MISS)
+        if hit is not _MISS:
+            return hit
+        return _remember(_REQ_MEM_CACHE, key, _safe(_parse_req_mem_unsafe, text, alloc_cpus, nodes))
     return _safe(_parse_req_mem_unsafe, text, alloc_cpus, nodes)
 
 
@@ -304,6 +358,11 @@ def _is_slurm_message(line):
     return ":" in line and _SLURM_MESSAGE.match(line) is not None
 
 
+_HAS_SPACE = re.compile(r"\s").search
+_ASCII_DIGITS = frozenset("0123456789")
+_HAS_SPACE_NOT_NEWLINE = re.compile(r"[^\S\n]").search
+
+
 def read_sacct(text):
     """
     Read sacct output into list of dictionaries.
@@ -317,7 +376,13 @@ def read_sacct(text):
     if not text:
         return []
     
-    lines = [line.strip() for line in text.splitlines() if line.strip() and not _is_slurm_message(line)]
+    # Text with no whitespace but newlines (the usual sacct -P export) splits on "\n" into the same lines, already
+    # stripped (every other line break splitlines knows is whitespace); its values need no stripping either.
+    clean = _HAS_SPACE_NOT_NEWLINE(text) is None
+    if clean:
+        lines = list(filter(None, text.split("\n")))      # a Slurm message line always has a space: none here
+    else:
+        lines = [line for line in map(str.strip, text.splitlines()) if line and not _is_slurm_message(line)]
 
     if not lines:
         return []
@@ -339,19 +404,35 @@ def read_sacct(text):
     
     # Parse rows
     result = []
+    append = result.append
+    strip = str.strip
+    n = len(headers)
+    first = headers[0]
+    canonical = _CANONICAL.get
+    has_state = "State" in headers
+    state_i = n - 1 - headers[::-1].index("State") if has_state else -1  # the State value a row dict keeps
+    digits_impossible = not any(c in _ASCII_DIGITS for c in first.lower())
+    # lines are already stripped: a line without inner whitespace (str.strip's whitespace is exactly regex \s)
+    # needs no value stripped
+    has_space = _HAS_SPACE
     for line in lines[1:]:
-        values = [v.strip() for v in line.split(delimiter)]
-        # Skip if this line's values match the header names exactly
-        if values and _canonical(values[0]) == headers[0] and [_canonical(v) for v in values] == headers:
-            continue
-        row_dict = {}
-        for i, header in enumerate(headers):
-            if i < len(values):
-                row_dict[header] = values[i].upper() if header == "State" else values[i]
-            else:
-                row_dict[header] = ""
-        result.append(row_dict)
-    
+        values = line.split(delimiter)
+        if not clean and has_space(line) is not None:
+            values = list(map(strip, values))
+        # Skip if this line's values match the header names exactly (first value checked inline: _canonical of
+        # an already stripped value)
+        v0 = values[0]
+        # a value starting with an ASCII digit (a job ID) can only name a column whose name has a digit
+        if not (digits_impossible and v0[:1] in _ASCII_DIGITS):
+            v0 = v0.lstrip("﻿")
+            if canonical(v0.lower(), v0) == first and [_canonical(v) for v in values] == headers:
+                continue
+        if len(values) < n:
+            values += [""] * (n - len(values))
+        if has_state:
+            values[state_i] = values[state_i].upper()
+        append(dict(zip(headers, values)))
+
     return result
 
 
@@ -365,51 +446,56 @@ def merge_steps(rows):
     Returns:
         list[dict]: Merged job dictionaries with max MaxRSS
     """
-    # Group by base JobID (before first ".")
-    job_groups = {}
+    # Group by base JobID (before first "."): the parent row (job without ".") of each job's current attempt, and
+    # its step rows in order. Jobs keep the order in which their base JobID first appears.
+    job_steps = {}      # base JobID -> step rows of the current attempt
+    parents = {}        # base JobID -> parent row of the current attempt
     attempts = {}       # base JobID -> times the job was listed (a requeued job appears again)
-    has_parent = set()  # base JobIDs whose current attempt already has its parent row
     for row in rows:
         job_id = row["JobID"]
-        # Split on "." to get base job ID
-        base_job_id = job_id.split(".", 1)[0]
-        
         if "." not in job_id:
-            if base_job_id in has_parent:
+            if job_id in parents:
                 # Requeued: the same JobID starts again. Keep only the latest attempt and its own steps.
-                job_groups[base_job_id] = []
-                attempts[base_job_id] = attempts.get(base_job_id, 1) + 1
-            has_parent.add(base_job_id)
-        if base_job_id not in job_groups:
-            job_groups[base_job_id] = []
-        job_groups[base_job_id].append(row)
-    
+                job_steps[job_id] = []
+                attempts[job_id] = attempts.get(job_id, 1) + 1
+            elif job_id not in job_steps:
+                job_steps[job_id] = []
+            parents[job_id] = row
+        else:
+            # Split on "." to get base job ID
+            base_job_id = job_id.split(".", 1)[0]
+            steps = job_steps.get(base_job_id)
+            if steps is None:
+                job_steps[base_job_id] = [row]
+            else:
+                steps.append(row)
+
     # Merge steps into parents
     merged_jobs = []
-    for base_job_id, job_list in job_groups.items():
-        # Find parent (job without ".")
-        parent_row = None
-        step_rows = []
-        
-        for row in job_list:
-            if "." not in row["JobID"]:
-                parent_row = row
-            else:
-                step_rows.append(row)
-        
+    for base_job_id, step_rows in job_steps.items():
+        parent_row = parents.get(base_job_id)
         # If no parent, skip this group
         if parent_row is None:
             continue
-            
+
         # Create merged job (copy parent)
         merged_job = dict(parent_row)
-        
+        all_rows = [parent_row] + step_rows
+
         # Find max MaxRSS among all steps and parent, keeping original text format
         max_rss_mb = None
         winning_row = None
-        for row in [parent_row] + step_rows:
-            if "MaxRSS" in row and row["MaxRSS"]:
-                rss_mb = parse_mem_mb(row["MaxRSS"])
+        utils = []
+        for row in all_rows:
+            # Highest GPU utilisation recorded on the job or any of its steps (TRESUsageInAve gres/gpuutil)
+            ave = row.get("TRESUsageInAve")
+            if ave and (type(ave) is not str or "gres/gpuutil" in ave):  # _gpu_util_of's own test, inlined
+                util = _gpu_util_of(ave)
+                if util is not None:
+                    utils.append(util)
+            rss_text = row.get("MaxRSS")
+            if rss_text:
+                rss_mb = parse_mem_mb(rss_text)
                 tot = row.get("TRESUsageInTot")
                 # one task per step (the usual case): Tot and Ave are the same text, nothing to estimate
                 node_mb = (_node_mem_estimate(row, rss_mb)
@@ -422,35 +508,30 @@ def merge_steps(rows):
                     if max_rss_mb is None or rss_mb > max_rss_mb:
                         max_rss_mb = rss_mb
                         winning_row = row
-        
-        # Set the MaxRSS to the original text of the row with maximum value
-        if winning_row is not None and "MaxRSS" in winning_row and winning_row["MaxRSS"]:
-            merged_job["MaxRSS"] = winning_row["MaxRSS"]
-        else:
-            merged_job["MaxRSS"] = ""
-        
-        # Highest GPU utilisation recorded on the job or any of its steps (TRESUsageInAve gres/gpuutil)
-        utils = [_safe(float, parse_tres(r.get("TRESUsageInAve")).get("gres/gpuutil")) for r in [parent_row] + step_rows]
-        utils = [u for u in utils if u is not None]
+
+        # Set the MaxRSS to the original text of the row with maximum value (a winning row always has one)
+        merged_job["MaxRSS"] = winning_row["MaxRSS"] if winning_row is not None else ""
         merged_job["_gpu_util"] = str(max(utils)) if utils else ""
 
-        # Lost step CPU (Kelvin2, 29 Nov 2026): MPI ranks under mpirun's remote `orted` step or under srun
-        # record TotalCPU 00:00:00, so the job's TotalCPU misses them; TRESUsageInTot cpu= still has the real
-        # figure. Add what each step lost (its TRES cpu above its own TotalCPU). Only steps with under a minute
-        # of TotalCPU are checked (cheap text tests first; this runs for every step), never `extern` steps,
-        # and small sampling differences are ignored.
-        tres_steps = [r for r in step_rows
-                      if (r.get("TotalCPU") or "").startswith("00:00")
-                      and not r["JobID"].endswith(".extern")
-                      and ("cpu=" in (r.get("TRESUsageInTot") or "") or "cpu=" in (r.get("TRESUsageInAve") or ""))
-                      and r.get("TotalCPU") != (_tres_cpu_text(r.get("TRESUsageInTot"))
-                                                or _tres_cpu_text(r.get("TRESUsageInAve")))]
-        parent_cpu = parse_duration(parent_row.get("TotalCPU", "")) if tres_steps else None
-        if parent_cpu is not None:
-            lost = sum(max(0, (_tres_cpu_s(r) or 0) - (parse_duration(r.get("TotalCPU", "")) or 0)) for r in tres_steps)
-            if lost > parent_cpu * 0.05 + 1:
-                merged_job["TotalCPU"] = _slurm_time(parent_cpu + lost)
-                merged_job["_cpu_from_steps"] = True
+        if step_rows:
+            # Lost step CPU (Kelvin2, 29 Nov 2026): MPI ranks under mpirun's remote `orted` step or under srun
+            # record TotalCPU 00:00:00, so the job's TotalCPU misses them; TRESUsageInTot cpu= still has the real
+            # figure. Add what each step lost (its TRES cpu above its own TotalCPU). Only steps with under a minute
+            # of TotalCPU are checked (cheap text tests first; this runs for every step), never `extern` steps,
+            # and small sampling differences are ignored.
+            tres_steps = [r for r in step_rows
+                          if (r.get("TotalCPU") or "").startswith("00:00")
+                          and not r["JobID"].endswith(".extern")
+                          and ("cpu=" in (r.get("TRESUsageInTot") or "") or "cpu=" in (r.get("TRESUsageInAve") or ""))
+                          and r.get("TotalCPU") != (_tres_cpu_text(r.get("TRESUsageInTot"))
+                                                    or _tres_cpu_text(r.get("TRESUsageInAve")))]
+            parent_cpu = parse_duration(parent_row.get("TotalCPU", "")) if tres_steps else None
+            if parent_cpu is not None:
+                lost = sum(max(0, (_tres_cpu_s(r) or 0) - (parse_duration(r.get("TotalCPU", "")) or 0))
+                           for r in tres_steps)
+                if lost > parent_cpu * 0.05 + 1:
+                    merged_job["TotalCPU"] = _slurm_time(parent_cpu + lost)
+                    merged_job["_cpu_from_steps"] = True
 
         # Slurm often marks the job FAILED while the step that died is OUT_OF_MEMORY: report the real cause
         if not merged_job.get("State", "").startswith("COMPLETED") and any(
@@ -460,6 +541,13 @@ def merge_steps(rows):
         merged_jobs.append(merged_job)
     
     return merged_jobs
+
+
+def _gpu_util_of(text):
+    """gres/gpuutil of a TRES string as a number, or None (parse_tres is skipped when the key cannot be there)."""
+    if not text or (type(text) is str and "gres/gpuutil" not in text):
+        return None
+    return _safe(float, parse_tres(text).get("gres/gpuutil"))
 
 
 def _tres_field(text, key):
@@ -518,10 +606,49 @@ def _tres_cpu_s(row):
     return ave * (tasks if tasks and tasks >= 1 else 1)
 
 
+_DATE_CACHE = {}
+_GAP_CACHE = {}
+
+
 def _start_date(job):
     """Job start date 'YYYY-MM-DD' (falls back to Submit if Start is Unknown/None), or None."""
-    ts = parse_timestamp(job.get("Start")) or parse_timestamp(job.get("Submit"))
+    return _day_of(job.get("Start")) or _day_of(job.get("Submit"))
+
+
+def _day_of(text):
+    """'YYYY-MM-DD' of a timestamp text, or None if it does not parse (remembered for str input)."""
+    if type(text) is str:
+        hit = _DATE_CACHE.get(text, _MISS)
+        if hit is not _MISS:
+            return hit
+        ts = parse_timestamp(text)
+        return _remember(_DATE_CACHE, text, ts.date().isoformat() if ts else None)
+    ts = parse_timestamp(text)
     return ts.date().isoformat() if ts else None
+
+
+def _gap_s(earlier, later):
+    """Seconds from timestamp text `earlier` to `later` (negative if later is before), or None if either does not
+    parse (remembered for str input: a month of jobs repeats the same submit/start pairs)."""
+    key = (earlier, later)
+    if type(earlier) is str and type(later) is str:
+        hit = _GAP_CACHE.get(key, _MISS)
+        if hit is not _MISS:
+            return hit
+    earlier_dt = parse_timestamp(earlier)
+    later_dt = parse_timestamp(later)
+    gap = (later_dt - earlier_dt).total_seconds() if earlier_dt and later_dt else None
+    if type(earlier) is str and type(later) is str:
+        _remember(_GAP_CACHE, key, gap)
+    return gap
+
+
+def _array_id(job_id):
+    """Array part of a job ID ('123_4' -> '123'), or None."""
+    if type(job_id) is str and "_" not in job_id:
+        return None
+    base = job_id.split(".")[0]
+    return base.split("_")[0] if "_" in base else None
 
 
 def percentile(values, p):
@@ -552,6 +679,12 @@ def _slurm_time(seconds):
     return ("%d-%s" % (days, _hms(rest))) if days else _hms(rest)
 
 
+_PROFILE_FIELDS = itemgetter("cpu_efficiency", "alloc_cpus", "max_rss_mb", "req_mem_mb", "elapsed_s",
+                             "wasted_core_hours")
+_SUMMARY_FIELDS = itemgetter("wasted_core_hours", "cpu_efficiency", "memory_efficiency", "time_used", "wait_s",
+                             "wait_from", "alloc_gpus", "system_ended", "attempts")
+
+
 def summarize_profiles(results, min_runs=None):
     """Advice per (user, job name) from >= min_runs COMPLETED runs, sized to near-worst runs:
     p90 busy cores x 1.2, largest peak memory x 1.5, p95 run time x 1.5 (rounded up to 15 min).
@@ -567,25 +700,46 @@ def summarize_profiles(results, min_runs=None):
     groups = {}
     oom_keys, timeout_keys = set(), set()
     for j in results:
-        key = (j.get("user", ""), j.get("name"))
-        if j["state"].startswith("OUT_OF_MEMORY"):
+        state = j["state"]
+        name = j.get("name")
+        key = (j.get("user", ""), name)
+        if state.startswith("OUT_OF_MEMORY"):
             oom_keys.add(key)
-        if j["state"].startswith("TIMEOUT"):
+        elif state.startswith("TIMEOUT"):
             timeout_keys.add(key)
-        if not j.get("name") or not j["state"].startswith("COMPLETED"):
-            continue
-        groups.setdefault((j.get("user", ""), j["name"]), []).append(j)
+        elif name and state.startswith("COMPLETED"):
+            runs = groups.get(key)
+            if runs is None:
+                groups[key] = [j]
+            else:
+                runs.append(j)
     profiles = []
     for (user, name), runs in groups.items():
         n = len(runs)
         if n < min_runs:
             continue
-        cores = [r["cpu_efficiency"] / 100.0 * r["alloc_cpus"] for r in runs if r["cpu_efficiency"] is not None]
-        rss = [r["max_rss_mb"] for r in runs if r["max_rss_mb"] is not None]
-        req = [r["req_mem_mb"] for r in runs if r["req_mem_mb"] is not None]
-        el = [r["elapsed_s"] for r in runs if r["elapsed_s"]]
-        limits = [r["elapsed_s"] / (r["time_used"] / 100.0) for r in runs if r["elapsed_s"] and r["time_used"]]
-        cpus_req = percentile([r["alloc_cpus"] for r in runs], 50)
+        # one pass over the runs (v0.39 speed); each list keeps run order
+        cores, rss, req, el, limits, cpus, busy_gpus, gpu_alloc, wasted = [], [], [], [], [], [], [], [], []
+        for r in runs:
+            cpu_eff, alloc_cpus, max_rss, req_mem, elapsed, wasted_hours = _PROFILE_FIELDS(r)
+            if cpu_eff is not None:
+                cores.append(cpu_eff / 100.0 * alloc_cpus)
+            if max_rss is not None:
+                rss.append(max_rss)
+            if req_mem is not None:
+                req.append(req_mem)
+            if elapsed:
+                el.append(elapsed)
+                if r["time_used"]:
+                    limits.append(elapsed / (r["time_used"] / 100.0))
+            cpus.append(alloc_cpus)
+            gpus = r.get("alloc_gpus")
+            if gpus:
+                gpu_alloc.append(gpus)
+                if r.get("gpu_utilization") is not None:
+                    busy_gpus.append(r["gpu_utilization"] / 100.0 * r["alloc_gpus"])
+            wasted.append(wasted_hours or 0)
+        cpus_req = percentile(cpus, 50)
         p_cores = percentile(cores, 90) if len(cores) >= min_runs else None
         cpus_need = max(1, int(ceil(p_cores * 1.2))) if p_cores is not None else None
         p_rss = max(rss) if len(rss) >= min_runs else None
@@ -597,9 +751,6 @@ def summarize_profiles(results, min_runs=None):
         # Multi-node runs: CPUs and GPUs are spread over nodes and tasks, so --cpus-per-task / --gpus totals would be
         # wrong (the per-job advice names --nodes / --ntasks instead); memory and time advice still apply
         multi_node = any((r.get("nodes") or 1) > 1 for r in runs)
-        gpu_runs = [r for r in runs if r.get("alloc_gpus") and r.get("gpu_utilization") is not None]
-        busy_gpus = [r["gpu_utilization"] / 100.0 * r["alloc_gpus"] for r in gpu_runs]
-        gpu_alloc = [r["alloc_gpus"] for r in runs if r.get("alloc_gpus")]
         gpus_req = percentile(gpu_alloc, 50) if gpu_alloc else None
         p_gpus = percentile(busy_gpus, 90) if len(busy_gpus) >= min_runs else None
         gpus_need = max(1, int(ceil(p_gpus * 1.2))) if p_gpus is not None else None
@@ -628,7 +779,7 @@ def summarize_profiles(results, min_runs=None):
             "mem_requested_mb": mem_req, "mem_needed_mb": mem_need,
             "time_requested_s": time_req, "time_needed_s": time_need,
             "gpus_requested": gpus_req, "gpus_needed": gpus_need,
-            "wasted_core_hours": sum(r["wasted_core_hours"] or 0 for r in runs),
+            "wasted_core_hours": sum(wasted),
             "recommendations": recs,
             "sbatch": sbatch,
         })
@@ -642,20 +793,37 @@ WAIT_BANDS = [("up to 1 h", 3600), ("1-4 h", 14400), ("4-12 h", 43200), ("12-24 
 def summarize_wait_by_limit(results):
     """Median queue wait per time-limit band, bands in WAIT_BANDS order, empty bands left out."""
     waits = {label: [] for label, _ in WAIT_BANDS}
+    bands = [(waits[label].append, top) for label, top in WAIT_BANDS]
+    band_of = {}
     for j in results:
-        if j.get("wait_s") is None or j.get("timelimit_s") is None:
+        wait_s = j.get("wait_s")
+        if wait_s is None:
             continue
-        for label, top in WAIT_BANDS:
-            if top is None or j["timelimit_s"] <= top:
-                waits[label].append(j["wait_s"])
-                break
+        limit = j.get("timelimit_s")
+        if limit is None:
+            continue
+        add = band_of.get(limit) if type(limit) is float else None
+        if add is None:
+            for add, top in bands:
+                if top is None or limit <= top:
+                    break
+            if type(limit) is float and limit == limit:
+                band_of[limit] = add  # time limits repeat: find each one's band once
+        add(wait_s)
     return [{"label": label, "jobs": len(waits[label]), "median_wait_s": float(percentile(waits[label], 50)), "p90_wait_s": float(percentile(waits[label], 90))}
             for label, _ in WAIT_BANDS if waits[label]]
 
 
-def summarize_trend(results):
-    """Group jobs by day (when the export spans 14 days or less) or by week (named after its Monday), oldest first."""
-    dated = [j for j in results if j.get("start_date")]
+def summarize_trend(results, stats=None):
+    """Group jobs by day (when the export spans 14 days or less) or by week (named after its Monday), oldest first.
+    stats: _group_stats(results) if already worked out."""
+    if stats is None:
+        stats = _group_stats(results)
+    dated, dated_stats = [], []
+    for j, job_stats in zip(results, stats):
+        if j.get("start_date"):
+            dated.append(j)
+            dated_stats.append(job_stats)
     if not dated:
         return {"period": None, "rows": []}
     parsed = {}
@@ -665,7 +833,8 @@ def summarize_trend(results):
             parsed[day_text] = datetime.strptime(day_text, "%Y-%m-%d").date()
         return parsed[day_text]
 
-    days = sorted(as_date(t) for t in {j["start_date"] for j in dated})
+    day_texts = {j["start_date"] for j in dated}
+    days = sorted(as_date(t) for t in day_texts)
     period = "day" if (days[-1] - days[0]).days <= 14 else "week"
 
     def key(day_text):
@@ -674,10 +843,26 @@ def summarize_trend(results):
         d = as_date(day_text)
         return (d - timedelta(days=d.weekday())).isoformat()
 
-    tagged = [dict(j, period=key(j["start_date"])) for j in dated]
-    rows = summarize_groups(tagged, "period")
+    # same as summarize_groups on copies of the jobs tagged with their period, without copying 20k dicts
+    period_of = {day_text: key(day_text) for day_text in day_texts}  # each distinct day worked out once
+    rows = _summarize_groups(dated_stats, [period_of[j["start_date"]] for j in dated])
     rows.sort(key=lambda r: r["name"])
     return {"period": period, "rows": rows}
+
+
+_CPU_COUNT_CACHE = {}
+_NO_TRES = {}  # shared empty TRES dict for analyze_job; never modified
+
+
+def _cpu_count(text):
+    """AllocCPUS text -> whole number of CPUs, 0 if missing, fractional or unparseable."""
+    if type(text) is str:
+        hit = _CPU_COUNT_CACHE.get(text, _MISS)
+        if hit is not _MISS:
+            return hit
+    value = _safe(float, text)
+    value = int(value) if value is not None and value == int(value) else 0
+    return _remember(_CPU_COUNT_CACHE, text, value) if type(text) is str else value
 
 
 def analyze_job(job):
@@ -691,47 +876,72 @@ def analyze_job(job):
         dict: Analysis results with metrics and recommendations
     """
     # Extract values
-    job_id = job.get("JobID", "")
-    name = job.get("JobName", "")
-    state = job.get("State", "")
-    elapsed_str = job.get("Elapsed", "")
-    timelimit_str = job.get("Timelimit", "")
-    tres = parse_tres(job.get("AllocTRES")) or parse_tres(job.get("ReqTRES"))
-    alloc_cpus_str = job.get("AllocCPUS") or job.get("NCPUS") or tres.get("cpu", "")
-    total_cpu_str = job.get("TotalCPU", "")
-    req_mem_str = job.get("ReqMem") or tres.get("mem", "") or job.get("AllocMem", "")
-    max_rss_str = job.get("MaxRSS", "")
-    alloc_gpus = count_gpus(job.get("AllocTRES") or job.get("ReqTRES"))
+    get = job.get
+    job_id = get("JobID", "")
+    name = get("JobName", "")
+    state = get("State", "")
+    alloc_tres_text = get("AllocTRES")
+    req_tres_text = get("ReqTRES")
+    # (empty TRES texts skip the calls: parse_tres gives {} and count_gpus 0 for them; _NO_TRES is only read)
+    tres = parse_tres(alloc_tres_text) if alloc_tres_text else _NO_TRES
+    if not tres:
+        tres = parse_tres(req_tres_text) if req_tres_text else _NO_TRES
+    alloc_cpus_str = get("AllocCPUS") or get("NCPUS") or tres.get("cpu", "")
+    req_mem_str = get("ReqMem") or tres.get("mem", "") or get("AllocMem", "")
+    gpu_tres_text = alloc_tres_text or req_tres_text
+    alloc_gpus = count_gpus(gpu_tres_text) if gpu_tres_text else 0
     if not alloc_gpus:
-        alloc_gpus = int(_safe(float, job.get("AllocGPUs")) or 0)
-    gpu_util = _safe(float, job.get("_gpu_util")) if alloc_gpus else None
-    
-    # Parse durations
-    elapsed_s = parse_duration(elapsed_str)
-    timelimit_s = parse_duration(timelimit_str)
-    total_cpu_s = parse_duration(total_cpu_str)
-    
+        alloc_gpus_text = get("AllocGPUs")
+        alloc_gpus = int(_safe(float, alloc_gpus_text) or 0) if alloc_gpus_text else 0
+    gpu_util = _safe(float, get("_gpu_util")) if alloc_gpus else None
+
+    # Parse durations (the parsers' caches are read here first: this runs for every job; v0.39 speed)
+    durations = _DURATION_CACHE
+    text = get("Elapsed", "")
+    elapsed_s = durations.get(text, _MISS) if type(text) is str else _MISS
+    if elapsed_s is _MISS:
+        elapsed_s = parse_duration(text)
+    text = get("Timelimit", "")
+    timelimit_s = durations.get(text, _MISS) if type(text) is str else _MISS
+    if timelimit_s is _MISS:
+        timelimit_s = parse_duration(text)
+    text = get("TotalCPU", "")
+    total_cpu_s = durations.get(text, _MISS) if type(text) is str else _MISS
+    if total_cpu_s is _MISS:
+        total_cpu_s = parse_duration(text)
+
     # Parse CPU count
-    alloc_cpus = _safe(float, alloc_cpus_str)
-    alloc_cpus = int(alloc_cpus) if alloc_cpus is not None and alloc_cpus == int(alloc_cpus) else 0
-    
+    alloc_cpus = _CPU_COUNT_CACHE.get(alloc_cpus_str, _MISS) if type(alloc_cpus_str) is str else _MISS
+    if alloc_cpus is _MISS:
+        alloc_cpus = _cpu_count(alloc_cpus_str)
+
     # Parse memory values
     # --mem is per node and a step's MaxRSS is a per-node peak, but a multi-node ReqMem is the total over all
     # nodes: compare per node (Kelvin2 2-node MPI job read 38% against the total, 77% per node).
-    nodes_str = job.get("NNodes") or tres.get("node")
-    nodes = _safe(float, nodes_str) if nodes_str else None
-    nodes = int(nodes) if nodes is not None and nodes >= 1 and nodes == int(nodes) else 1
-    req_mem_mb = parse_req_mem(req_mem_str, alloc_cpus, nodes)
-    if not req_mem_mb and req_mem_str == job.get("ReqMem"):
+    nodes_str = get("NNodes") or tres.get("node")
+    if nodes_str:
+        nodes = _safe(float, nodes_str)
+        nodes = int(nodes) if nodes is not None and nodes >= 1 and nodes == int(nodes) else 1
+    else:
+        nodes = 1
+    # (alloc_cpus and nodes are ints here, as parse_req_mem's cache needs)
+    req_mem_mb = (_REQ_MEM_CACHE.get((req_mem_str, alloc_cpus, nodes), _MISS) if type(req_mem_str) is str
+                  else _MISS)
+    if req_mem_mb is _MISS:
+        req_mem_mb = parse_req_mem(req_mem_str, alloc_cpus, nodes)
+    if not req_mem_mb and req_mem_str == get("ReqMem"):
         # ReqMem "0n" / "0" (--mem=0: all of a node's memory, older Slurm) or unreadable: the real allocation is in
         # the TRES mem= (a job total over nodes) or AllocMem
-        fallback = parse_req_mem(tres.get("mem", "") or job.get("AllocMem", ""), alloc_cpus, nodes)
+        fallback = parse_req_mem(tres.get("mem", "") or get("AllocMem", ""), alloc_cpus, nodes)
         if fallback:
             req_mem_mb = fallback
     if req_mem_mb is not None and nodes > 1:
         req_mem_mb = req_mem_mb / nodes
-    max_rss_mb = parse_mem_mb(max_rss_str)
-    
+    text = get("MaxRSS", "")
+    max_rss_mb = _MEM_CACHE.get(text, _MISS) if type(text) is str else _MISS
+    if max_rss_mb is _MISS:
+        max_rss_mb = parse_mem_mb(text)
+
     # Calculate metrics
     cpu_efficiency = None
     memory_efficiency = None
@@ -763,28 +973,28 @@ def analyze_job(job):
         wasted_core_hours = max(0, (elapsed_s * alloc_cpus - total_cpu_s) / 3600)
 
     # Calculate wait time in seconds
-    submit_str = job.get("Submit", "")
-    start_str = job.get("Start", "")
+    submit_str = get("Submit", "")
+    start_str = get("Start", "")
     wait_s = None
     wait_from = None
-    exit_str = (job.get("ExitCode") or "").split(":")[0]
-    exit_code = int(exit_str) if exit_str.isdigit() else None
+    exit_text = get("ExitCode")
+    if exit_text:
+        exit_str = exit_text.split(":")[0]
+        exit_code = int(exit_str) if exit_str.isdigit() else None
+    else:
+        exit_code = None
     if submit_str and start_str and submit_str != "Unknown" and start_str != "None":
-        submit_dt = parse_timestamp(submit_str)
-        start_dt = parse_timestamp(start_str)
-        if submit_dt and start_dt:
-            # Only calculate wait time if start is after or equal to submit
-            diff = (start_dt - submit_dt).total_seconds()
-            if diff >= 0:
-                wait_s = diff
-                wait_from = "Submit"
+        diff = _gap_s(submit_str, start_str)
+        # Only calculate wait time if start is after or equal to submit
+        if diff is not None and diff >= 0:
+            wait_s = diff
+            wait_from = "Submit"
     # Eligible leaves out time the job was held or waiting on a dependency: use it when it is valid
-    eligible_str = job.get("Eligible", "")
+    eligible_str = get("Eligible", "")
     if eligible_str and eligible_str != "Unknown" and start_str and start_str not in ("None", "Unknown"):
-        eligible_dt = parse_timestamp(eligible_str)
-        start_dt = parse_timestamp(start_str)
-        if eligible_dt and start_dt and (start_dt - eligible_dt).total_seconds() >= 0:
-            wait_s = (start_dt - eligible_dt).total_seconds()
+        diff = _gap_s(eligible_str, start_str)
+        if diff is not None and diff >= 0:
+            wait_s = diff
             wait_from = "Eligible"
 
     # Generate recommendations
@@ -853,13 +1063,12 @@ def analyze_job(job):
         # Round up to next multiple of 900 seconds (15 minutes)
         rounded_seconds = ceil(new_time_limit_s / 900) * 900
         
-        # Convert back to HH:MM:SS format
-        hours = int(rounded_seconds // 3600)
-        minutes = int((rounded_seconds % 3600) // 60)
-        seconds = int(rounded_seconds % 60)
-        new_limit_str = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
-        
         if timelimit_s is not None and rounded_seconds < timelimit_s:   # never "shorten" to the same limit
+            # Convert back to HH:MM:SS format
+            hours = int(rounded_seconds // 3600)
+            minutes = int((rounded_seconds % 3600) // 60)
+            seconds = int(rounded_seconds % 60)
+            new_limit_str = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
             recommendations.append(f"Only {time_used:.1f}% of the time limit was used: request --time={new_limit_str} instead.")
     
     system_ended = state.startswith(SYSTEM_END_STATES)
@@ -883,19 +1092,19 @@ def analyze_job(job):
         "wait_from": wait_from,
         "exit_code": exit_code,
         "timelimit_s": timelimit_s,
-        "array_id": job_id.split(".")[0].split("_")[0] if "_" in job_id.split(".")[0] else None,
+        "array_id": None if type(job_id) is str and "_" not in job_id else _array_id(job_id),
         "max_rss_mb": max_rss_mb,
         "req_mem_mb": req_mem_mb,
         "nodes": nodes,
         "alloc_gpus": alloc_gpus,
         "gpu_hours": alloc_gpus * elapsed_s / 3600 if alloc_gpus and elapsed_s is not None else None,
         "gpu_utilization": gpu_util,
-        "start_date": _start_date(job),
+        "start_date": _day_of(get("Start")) or _day_of(get("Submit")),  # = _start_date(job), inlined
         "recommendations": recommendations,
         "system_ended": system_ended,
-        "attempts": int(job.get("_attempts") or 1),
-        "user": job.get("User", "") or "",
-        "partition": job.get("Partition", "") or ""
+        "attempts": int(get("_attempts") or 1),
+        "user": get("User", "") or "",
+        "partition": get("Partition", "") or ""
     }
 
 
@@ -906,78 +1115,78 @@ def summarize_groups(results, key):
     # averages ignore None values and are None if nothing to average; wasted_core_hours sums non-None values (0.0 if none).
     # sort: key=lambda g: (-g["wasted_core_hours"], g["name"])
     
-    groups = {}
-    for job in results:
-        value = job.get(key, "")
-        if value == "":
-            name = "(unknown)"
+    return _summarize_groups(_group_stats(results), [job.get(key, "") for job in results])
+
+
+_GROUP_FIELDS = itemgetter("wasted_core_hours", "cpu_efficiency", "memory_efficiency", "gpu_hours", "wait_s")
+_USER_FIELD = itemgetter("user")
+_PARTITION_FIELD = itemgetter("partition")
+
+
+def _group_stats(results):
+    """The figures _summarize_groups totals, per job: (wasted core-hours, CPU eff., memory eff., GPU hours, wait).
+    Read once and shared by the user, partition and trend summaries (v0.39 speed)."""
+    return [(j.get("wasted_core_hours"), j.get("cpu_efficiency"), j.get("memory_efficiency"), j.get("gpu_hours"),
+             j.get("wait_s")) for j in results]
+
+
+def _summarize_groups(stats, values):
+    """summarize_groups from _group_stats(jobs) and the group value of each job (values[i] for stats[i]).
+    Jobs are first put in their group, then each group is totalled in local variables (v0.39 speed); sums are
+    still added one job at a time in job order, so the floating-point results are unchanged."""
+    buckets = {}
+    for job_stats, value in zip(stats, values):
+        name = "(unknown)" if value == "" else value
+        bucket = buckets.get(name)
+        if bucket is None:
+            buckets[name] = [job_stats]
         else:
-            name = value
-        if name not in groups:
-            groups[name] = {
-                "name": name,
-                "job_count": 0,
-                "avg_cpu_efficiency": None,
-                "avg_memory_efficiency": None,
-                "wasted_core_hours": 0.0,
-                "avg_wait_s": None,
-                "gpu_hours": None,
-                "_cpu_n": 0,
-                "_mem_n": 0,
-                "_wait_n": 0
-            }
-        group = groups[name]
-        group["job_count"] += 1
-        
-        # Handle wasted core hours (sum)
-        wasted_core_hours = job.get("wasted_core_hours")
-        if wasted_core_hours is not None:
-            group["wasted_core_hours"] += wasted_core_hours
-        
-        # Handle averages
-        cpu_eff = job.get("cpu_efficiency")
-        mem_eff = job.get("memory_efficiency")
-        
-        if cpu_eff is not None:
-            if group["avg_cpu_efficiency"] is None:
-                group["avg_cpu_efficiency"] = cpu_eff
-            else:
-                group["avg_cpu_efficiency"] += cpu_eff
-            group["_cpu_n"] += 1
-        
-        if mem_eff is not None:
-            if group["avg_memory_efficiency"] is None:
-                group["avg_memory_efficiency"] = mem_eff
-            else:
-                group["avg_memory_efficiency"] += mem_eff
-            group["_mem_n"] += 1
+            bucket.append(job_stats)
 
-        if job.get("gpu_hours") is not None:
-            group["gpu_hours"] = (group["gpu_hours"] or 0) + job["gpu_hours"]
+    result = []
+    for name, rows in buckets.items():
+        wasted_total = 0.0
+        cpu_total = mem_total = wait_total = gpu_total = None
+        cpu_n = mem_n = wait_n = 0
+        for wasted_core_hours, cpu_eff, mem_eff, gpu_hours, wait_s in rows:
+            # wasted core-hours: sum of known values (0.0 if none)
+            if wasted_core_hours is not None:
+                wasted_total += wasted_core_hours
+            # averages ignore None values and are None if nothing to average
+            if cpu_eff is not None:
+                if cpu_total is None:
+                    cpu_total = cpu_eff
+                else:
+                    cpu_total += cpu_eff
+                cpu_n += 1
+            if mem_eff is not None:
+                if mem_total is None:
+                    mem_total = mem_eff
+                else:
+                    mem_total += mem_eff
+                mem_n += 1
+            if gpu_hours is not None:
+                gpu_total = (gpu_total or 0) + gpu_hours
+            if wait_s is not None:
+                wait_total = (wait_total or 0) + wait_s
+                wait_n += 1
+        if cpu_total is not None:
+            cpu_total /= cpu_n
+        if mem_total is not None:
+            mem_total /= mem_n
+        if wait_total is not None:
+            wait_total /= wait_n
+        result.append({
+            "name": name,
+            "job_count": len(rows),
+            "avg_cpu_efficiency": cpu_total,
+            "avg_memory_efficiency": mem_total,
+            "wasted_core_hours": wasted_total,
+            "avg_wait_s": wait_total,
+            "gpu_hours": gpu_total,
+        })
 
-        wait_s = job.get("wait_s")
-        if wait_s is not None:
-            group["avg_wait_s"] = (group["avg_wait_s"] or 0) + wait_s
-            group["_wait_n"] += 1
-
-    # Convert sums to averages where applicable
-    for group in groups.values():
-        if group["avg_cpu_efficiency"] is not None:
-            group["avg_cpu_efficiency"] /= group["_cpu_n"]
-        if group["avg_memory_efficiency"] is not None:
-            group["avg_memory_efficiency"] /= group["_mem_n"]
-        if group["avg_wait_s"] is not None:
-            group["avg_wait_s"] /= group["_wait_n"]
-
-        # Remove helper keys
-        del group["_cpu_n"]
-        del group["_mem_n"]
-        del group["_wait_n"]
-    
-    # Convert to list and sort
-    result = list(groups.values())
     result.sort(key=lambda g: (-g["wasted_core_hours"], g["name"]))
-    
     return result
 
 
@@ -1113,24 +1322,25 @@ def summarize_outcomes(jobs):
     """How jobs ended, and the most common non-zero exit codes of FAILED jobs: (outcomes, top_exit_codes)."""
     outcomes = {"completed": 0, "failed": 0, "cancelled": 0, "out_of_memory": 0, "timeout": 0, "system": 0, "other": 0}
     codes = {}
+    kinds = {}  # state -> (its first word, its outcome key), worked out once per distinct state
     for j in jobs:
-        first = (j["state"].split() or [""])[0]
-        if j["system_ended"]:
-            outcomes["system"] += 1
-        elif first in ("COMPLETED", "FAILED", "CANCELLED", "OUT_OF_MEMORY", "TIMEOUT"):
-            outcomes[first.lower()] += 1
-        else:
-            outcomes["other"] += 1
+        state = j["state"]
+        kind = kinds.get(state)
+        if kind is None:
+            first = (state.split() or [""])[0]
+            kind = kinds[state] = (first, first.lower() if first in ("COMPLETED", "FAILED", "CANCELLED",
+                                                                      "OUT_OF_MEMORY", "TIMEOUT") else "other")
+        first = kind[0]
+        outcomes["system" if j["system_ended"] else kind[1]] += 1
         if first == "FAILED" and j["exit_code"]:
             codes[j["exit_code"]] = codes.get(j["exit_code"], 0) + 1
     top = sorted(codes.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
     return outcomes, [[c, n] for c, n in top]
 
 
-def _memory_confidence_warning(jobs, column_warnings):
-    """Note when memory figures exist for too few jobs (unless a missing-column note already says why)."""
-    n = len(jobs)
-    have = sum(1 for j in jobs if j["memory_efficiency"] is not None)
+def _memory_confidence_warning(n, have, column_warnings):
+    """Note when memory figures exist for too few of the n jobs (`have` jobs have them), unless a missing-column
+    note already says why. (The warning helpers take counts, which _summarise gathers in one pass.)"""
     if not n or have >= SETTINGS["memory_confidence_share"] * n:
         return []
     if any(w.startswith("MaxRSS column missing") or w.startswith("ReqMem column missing") for w in column_warnings):
@@ -1138,9 +1348,8 @@ def _memory_confidence_warning(jobs, column_warnings):
     return ["Memory figures are missing for %d of %d jobs: memory advice is low confidence." % (n - have, n)]
 
 
-def _requeued_warning(jobs):
-    """Note about jobs listed more than once (requeued); only their last attempt is analysed."""
-    n = sum(1 for j in jobs if j["attempts"] > 1)
+def _requeued_warning(n):
+    """Note about n jobs listed more than once (requeued); only their last attempt is analysed."""
     if not n:
         return []
     if n == 1:
@@ -1148,18 +1357,16 @@ def _requeued_warning(jobs):
     return ["%d jobs were requeued (listed more than once): only their last attempt is analysed." % n]
 
 
-def _system_ended_warning(jobs):
-    """Note about jobs the cluster ended (preempted, node or boot failure); they are not counted as waste."""
-    n = sum(1 for j in jobs if j["system_ended"])
+def _system_ended_warning(n):
+    """Note about n jobs the cluster ended (preempted, node or boot failure); they are not counted as waste."""
     if not n:
         return []
     return ["%d %s ended by the system (preempted, node failure or boot failure): not counted as waste."
             % (n, "job" if n == 1 else "jobs")]
 
 
-def _artefact_warning(jobs):
-    """Note about jobs whose CPU time exceeded their allocation (their CPU efficiency is ignored)."""
-    n = sum(1 for j in jobs if j.get("_cpu_artefact"))
+def _artefact_warning(n):
+    """Note about n jobs whose CPU time exceeded their allocation (their CPU efficiency is ignored)."""
     if not n:
         return []
     return ["%d %s reported more CPU time than %s allocated (a Slurm accounting artefact); "
@@ -1167,9 +1374,8 @@ def _artefact_warning(jobs):
                                               "its" if n == 1 else "their")]
 
 
-def _cpu_not_recorded_warning(jobs):
-    """Note about timed-out jobs whose CPU time Slurm did not record (their CPU and waste are left out)."""
-    n = sum(1 for j in jobs if j.get("_cpu_not_recorded"))
+def _cpu_not_recorded_warning(n):
+    """Note about n timed-out jobs whose CPU time Slurm did not record (their CPU and waste are left out)."""
     if not n:
         return []
     return ["%d timed-out %s no CPU time recorded (Slurm often loses it when it kills a job); "
@@ -1177,9 +1383,8 @@ def _cpu_not_recorded_warning(jobs):
                                                           "its" if n == 1 else "their")]
 
 
-def _mem_estimated_warning(jobs):
-    """Note about jobs with several tasks per node, whose per-node memory is an upper-bound estimate."""
-    n = sum(1 for j in jobs if j.get("_mem_estimated"))
+def _mem_estimated_warning(n):
+    """Note about n jobs with several tasks per node, whose per-node memory is an upper-bound estimate."""
     if not n:
         return []
     return ["%d %s several tasks per node (e.g. MPI ranks started by srun): memory per node is estimated as the "
@@ -1236,20 +1441,39 @@ def _header_columns(text):
 def analyze(text, user=None):
     """Analyse sacct output: {"jobs", "skipped", "warnings", "summary"}.
     With `user`, only that user's jobs are analysed. Raises ValueError if required columns are missing."""
-    rows, jobs = _read_jobs(text)
-    if user is not None:
-        jobs = [j for j in jobs if j.get("User", "") == user]
-    return _summarise(rows, jobs)
+    gc_was_on = _pause_gc()
+    try:
+        rows, jobs = _read_jobs(text)
+        if user is not None:
+            jobs = [j for j in jobs if j.get("User", "") == user]
+        return _summarise(rows, jobs)
+    finally:
+        if gc_was_on:
+            gc.enable()
 
 
 def analyze_by_user(text):
     """{user: analyze(text, user=user)} for every non-empty user, sorted by user, parsing the text only once."""
-    rows, jobs = _read_jobs(text)
-    groups = {}
-    for j in jobs:
-        if j.get("User"):
-            groups.setdefault(j["User"], []).append(j)
-    return {u: _summarise(rows, groups[u]) for u in sorted(groups)}
+    gc_was_on = _pause_gc()
+    try:
+        rows, jobs = _read_jobs(text)
+        groups = {}
+        for j in jobs:
+            if j.get("User"):
+                groups.setdefault(j["User"], []).append(j)
+        return {u: _summarise(rows, groups[u]) for u in sorted(groups)}
+    finally:
+        if gc_was_on:
+            gc.enable()
+
+
+def _pause_gc():
+    """Pause the cyclic garbage collector; returns whether it was running (v0.39 speed). Analysis builds hundreds
+    of thousands of dicts and lists but no reference cycles, so collections during it only cost time (~10% on 20k
+    jobs). Reference counting still frees memory as usual; callers resume the collector when done."""
+    was_on = gc.isenabled()
+    gc.disable()
+    return was_on
 
 
 def _summarise(rows, jobs):
@@ -1259,7 +1483,7 @@ def _summarise(rows, jobs):
     filtered_jobs = []
     for job in jobs:
         state = job.get("State", "")
-        if any(state.startswith(skip_state) for skip_state in SKIP_STATES):
+        if state.startswith(SKIP_STATES):
             skipped += 1
         else:
             filtered_jobs.append(job)
@@ -1267,28 +1491,60 @@ def _summarise(rows, jobs):
     # Analyze jobs
     analyzed_jobs = [analyze_job(job) for job in filtered_jobs]
     
-    # Calculate summary statistics
+    # Calculate summary statistics (one pass over the jobs; v0.39 speed)
     job_count = len(analyzed_jobs)
     total_wasted_core_hours = 0
+    any_wasted = False
     
     avg_cpu_efficiency = None
     avg_memory_efficiency = None
     
     cpu_efficiencies = []
     memory_efficiencies = []
+    waits = []
+    gpu_jobs = []
+    system_ended_count = requeued_count = time_count = 0
+    eligible_wait = False
     
     for job in analyzed_jobs:
-        if job["wasted_core_hours"] is not None:
-            total_wasted_core_hours += job["wasted_core_hours"]
-        
-        if job["cpu_efficiency"] is not None:
-            cpu_efficiencies.append(job["cpu_efficiency"])
-        
-        if job["memory_efficiency"] is not None:
-            memory_efficiencies.append(job["memory_efficiency"])
+        wasted, cpu_eff, mem_eff, time_used, wait_s, wait_from, alloc_gpus, system_ended, attempts = \
+            _SUMMARY_FIELDS(job)
+        if wasted is not None:
+            total_wasted_core_hours += wasted
+            any_wasted = True
+
+        if cpu_eff is not None:
+            cpu_efficiencies.append(cpu_eff)
+
+        if mem_eff is not None:
+            memory_efficiencies.append(mem_eff)
+
+        if time_used is not None:
+            time_count += 1
+        if wait_s is not None:
+            waits.append(wait_s)
+        if wait_from == "Eligible":
+            eligible_wait = True
+        if alloc_gpus:
+            gpu_jobs.append(job)
+        if system_ended:
+            system_ended_count += 1
+        if attempts > 1:
+            requeued_count += 1
     
-    if not any(j["wasted_core_hours"] is not None for j in analyzed_jobs):
+    if not any_wasted:
         total_wasted_core_hours = None  # unknown (e.g. no CPU data), not zero
+
+    # flags analyze_job and merge_steps left on the jobs, for the warnings
+    artefact_count = not_recorded_count = mem_estimated_count = 0
+    for job in filtered_jobs:
+        get = job.get
+        if get("_cpu_artefact"):
+            artefact_count += 1
+        if get("_cpu_not_recorded"):
+            not_recorded_count += 1
+        if get("_mem_estimated"):
+            mem_estimated_count += 1
 
     if cpu_efficiencies:
         avg_cpu_efficiency = sum(cpu_efficiencies) / len(cpu_efficiencies)
@@ -1296,7 +1552,6 @@ def _summarise(rows, jobs):
     if memory_efficiencies:
         avg_memory_efficiency = sum(memory_efficiencies) / len(memory_efficiencies)
 
-    gpu_jobs = [j for j in analyzed_jobs if j["alloc_gpus"]]
     gpu_hours = [j["gpu_hours"] for j in gpu_jobs if j["gpu_hours"] is not None]
     gpu_utils = [j["gpu_utilization"] for j in gpu_jobs if j["gpu_utilization"] is not None]
     total_gpu_hours = sum(gpu_hours) if gpu_hours else None
@@ -1305,7 +1560,6 @@ def _summarise(rows, jobs):
             if j["gpu_hours"] is not None and j["gpu_utilization"] is not None and not j["system_ended"]]
     idle_gpu_hours = sum(idle) if idle else None
 
-    waits = [j["wait_s"] for j in analyzed_jobs if j["wait_s"] is not None]
     avg_wait_s = sum(waits) / len(waits) if waits else None
     max_wait_s = max(waits) if waits else None
 
@@ -1314,34 +1568,38 @@ def _summarise(rows, jobs):
     if rows:
         headers = set(rows[0].keys())
     
-    # Build by_user and by_partition summaries
+    # Build by_user and by_partition summaries (= summarize_groups(analyzed_jobs, "user") etc., figures read once)
+    # (analyze_job always sets these keys, so they are read with itemgetter: the same values as .get, at C speed)
+    group_stats = list(map(_GROUP_FIELDS, analyzed_jobs))
     by_user = []
     by_partition = []
     
     if "User" in headers:
-        by_user = summarize_groups(analyzed_jobs, "user")
+        by_user = _summarize_groups(group_stats, list(map(_USER_FIELD, analyzed_jobs)))
     
     if "Partition" in headers:
-        by_partition = summarize_groups(analyzed_jobs, "partition")
+        by_partition = _summarize_groups(group_stats, list(map(_PARTITION_FIELD, analyzed_jobs)))
     
     outcomes, top_exit_codes = summarize_outcomes(analyzed_jobs)
+    column_warnings = _column_warnings(headers)
     return {
         "jobs": analyzed_jobs,
         "skipped": skipped,
-        "warnings": _column_warnings(headers) + _memory_confidence_warning(analyzed_jobs, _column_warnings(headers)) + (
+        "warnings": column_warnings + _memory_confidence_warning(job_count, len(memory_efficiencies),
+                                                                 column_warnings) + (
             ["TRESUsageInAve column missing: GPU utilisation is not available."]
-            if gpu_jobs and "TRESUsageInAve" not in headers else []) + _artefact_warning(filtered_jobs)
-            + _cpu_not_recorded_warning(filtered_jobs) + _mem_estimated_warning(filtered_jobs)
-            + _system_ended_warning(analyzed_jobs) + _requeued_warning(analyzed_jobs),
+            if gpu_jobs and "TRESUsageInAve" not in headers else []) + _artefact_warning(artefact_count)
+            + _cpu_not_recorded_warning(not_recorded_count) + _mem_estimated_warning(mem_estimated_count)
+            + _system_ended_warning(system_ended_count) + _requeued_warning(requeued_count),
         "summary": {
             "job_count": job_count,
-            "system_ended_count": sum(1 for j in analyzed_jobs if j["system_ended"]),
-            "requeued_count": sum(1 for j in analyzed_jobs if j["attempts"] > 1),
+            "system_ended_count": system_ended_count,
+            "requeued_count": requeued_count,
             "data_quality": {
                 "jobs": job_count,
-                "cpu": sum(1 for j in analyzed_jobs if j["cpu_efficiency"] is not None),
-                "memory": sum(1 for j in analyzed_jobs if j["memory_efficiency"] is not None),
-                "time": sum(1 for j in analyzed_jobs if j["time_used"] is not None),
+                "cpu": len(cpu_efficiencies),
+                "memory": len(memory_efficiencies),
+                "time": time_count,
             },
             "outcomes": outcomes,
             "top_exit_codes": top_exit_codes,
@@ -1350,13 +1608,12 @@ def _summarise(rows, jobs):
             "total_wasted_core_hours": total_wasted_core_hours,
             "avg_wait_s": avg_wait_s,
             "max_wait_s": max_wait_s,
-            "wait_from": ("Eligible" if any(j["wait_from"] == "Eligible" for j in analyzed_jobs)
-                          else "Submit" if waits else None),
+            "wait_from": "Eligible" if eligible_wait else "Submit" if waits else None,
             "gpu_job_count": len(gpu_jobs),
             "total_gpu_hours": total_gpu_hours,
             "avg_gpu_utilization": avg_gpu_utilization,
             "idle_gpu_hours": idle_gpu_hours,
-            "trend": summarize_trend(analyzed_jobs),
+            "trend": summarize_trend(analyzed_jobs, group_stats),
             "wait_by_limit": summarize_wait_by_limit(analyzed_jobs),
             "profiles": summarize_profiles(analyzed_jobs),
             "arrays": summarize_arrays(analyzed_jobs),
