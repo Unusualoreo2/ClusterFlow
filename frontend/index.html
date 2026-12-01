@@ -437,9 +437,10 @@
 
         <div class="fix-script-box" id="fixScriptBox">
             <h3>Right-size a job script</h3>
-            <p>Paste a job script you run often. ClusterFlow sets <code>--cpus-per-task</code>, <code>--mem</code> and
-                <code>--time</code> from that job's past runs above (matched by <code>--job-name</code>, or the file name).</p>
+            <p>Paste a job script you run often. ClusterFlow sets <code>--cpus-per-task</code>, <code>--mem</code>,
+                <code>--time</code> and GPUs from that job's past runs above (matched by <code>--job-name</code>, or the file name).</p>
             <input type="file" id="fixScriptFile" accept=".sh,.slurm,.sbatch,.txt">
+            <input type="text" id="fixScriptUser" placeholder="User (only if several users share the job name)">
             <textarea id="fixScriptInput" placeholder="#!/bin/bash&#10;#SBATCH --job-name=my_job&#10;..."></textarea>
             <button class="analyze-btn" id="fixScriptBtn">Right-size script</button>
             <p id="fixScriptMessage"></p>
@@ -968,7 +969,8 @@
                 fetch('/api/fix-script', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({text: lastText, script: fixScriptInput.value, filename: fixScriptName})
+                    body: JSON.stringify({text: lastText, script: fixScriptInput.value, filename: fixScriptName,
+                                          user: document.getElementById('fixScriptUser').value.trim()})
                 })
                     .then(response => response.json().then(body => {
                         if (!response.ok) throw new Error(body.detail || 'Could not right-size the script');

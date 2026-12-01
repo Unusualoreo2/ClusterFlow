@@ -81,6 +81,7 @@ class FixScriptIn(BaseModel):
     text: str                      # sacct export with the job's past runs
     script: str                    # the job script to right-size
     filename: str = "job.sh"       # used for the job name when the script has no --job-name
+    user: str = ""                 # whose runs to use when several users share the job name
 
 
 @app.post("/api/fix-script")
@@ -92,5 +93,5 @@ async def fix_script_api(request: FixScriptIn):
         raise HTTPException(400, "The job script is empty.")
     result = await _run(request.text.encode("utf-8"))
     name = request.filename.replace("\\", "/").rsplit("/", 1)[-1] or "job.sh"
-    return plan_fix_script(result, request.script, name)
+    return plan_fix_script(result, request.script, name, request.user or None)
 

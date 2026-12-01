@@ -594,6 +594,9 @@ def summarize_profiles(results, min_runs=None):
         p_el = percentile(el, 95) if len(el) >= time_min_runs else None
         time_need = int(ceil(p_el * 1.5 / 900.0)) * 900 if p_el is not None else None
         time_req = percentile(limits, 50)
+        # Multi-node runs: CPUs and GPUs are spread over nodes and tasks, so --cpus-per-task / --gpus totals would be
+        # wrong (the per-job advice names --nodes / --ntasks instead); memory and time advice still apply
+        multi_node = any((r.get("nodes") or 1) > 1 for r in runs)
         gpu_runs = [r for r in runs if r.get("alloc_gpus") and r.get("gpu_utilization") is not None]
         busy_gpus = [r["gpu_utilization"] / 100.0 * r["alloc_gpus"] for r in gpu_runs]
         gpu_alloc = [r["alloc_gpus"] for r in runs if r.get("alloc_gpus")]
@@ -602,7 +605,7 @@ def summarize_profiles(results, min_runs=None):
         gpus_need = max(1, int(ceil(p_gpus * 1.2))) if p_gpus is not None else None
         recs = []
         sbatch = []
-        if cpus_need is not None and cpus_req and cpus_need < cpus_req:
+        if cpus_need is not None and cpus_req and cpus_need < cpus_req and not multi_node:
             recs.append("Across %d runs, at most %.1f cores were busy in 90%% of runs: request --cpus-per-task=%d "
                         "instead of %d." % (len(cores), p_cores, cpus_need, cpus_req))
             sbatch.append("#SBATCH --cpus-per-task=%d" % cpus_need)
@@ -614,7 +617,7 @@ def summarize_profiles(results, min_runs=None):
             recs.append("Across %d runs, 95%% finished within %s: request --time=%s instead of %s."
                         % (len(el), _hms(p_el), _slurm_time(time_need), _hms(time_req)))
             sbatch.append("#SBATCH --time=%s" % _slurm_time(time_need))
-        if gpus_need is not None and gpus_req and gpus_need < gpus_req:
+        if gpus_need is not None and gpus_req and gpus_need < gpus_req and not multi_node:
             recs.append("Across %d runs, at most %.1f GPUs were busy in 90%% of runs: request --gpus=%d instead of %d."
                         % (len(busy_gpus), p_gpus, gpus_need, gpus_req))
             sbatch.append("#SBATCH --gpus=%d" % gpus_need)
@@ -1493,8 +1496,8 @@ def read_input(args):
         return result.stdout
 
 
-_SBATCH_OPTION = re.compile(r"^(\s*#SBATCH\s+)(--cpus-per-task|--mem-per-cpu|--mem|--time|--gpus|-c|-t|-G)(=|\s+)(\S+)(.*?)(\r?\n)?$")
-_SBATCH_KEY = {"--cpus-per-task": "cpus-per-task", "-c": "cpus-per-task", "--mem": "mem", "--mem-per-cpu": "mem",
+_SBATCH_OPTION = re.compile(r"^(\s*#SBATCH\s+)(--cpus-per-task|--mem-per-cpu|--mem-per-gpu|--mem|--time|--gpus|-c|-t|-G)(=|\s+)(\S+)(.*?)(\r?\n)?$")
+_SBATCH_KEY = {"--cpus-per-task": "cpus-per-task", "-c": "cpus-per-task", "--mem": "mem", "--mem-per-cpu": "mem", "--mem-per-gpu": "mem",
                "--time": "time", "-t": "time", "--gpus": "gpus", "-G": "gpus"}
 _SBATCH_GRES = re.compile(r"^(\s*#SBATCH\s+--gres(?:=|\s+))(\S+)(.*?)(\r?\n)?$")
 
@@ -1503,6 +1506,9 @@ def _gres_with_gpus(value, n):
     """Set the GPU count in a --gres value, keeping the GPU type and other resources ('gpu:h100:4,tmp:10G' -> 'gpu:h100:N')."""
     items = value.split(",")
     for k, item in enumerate(items):
+        bind = ""
+        if "(" in item:                                  # socket binding, e.g. gpu:a100:2(S:0-1): keep it as is
+            item, bind = item[:item.index("(")], item[item.index("("):]
         parts = item.split(":")
         if parts[0] != "gpu":
             continue
@@ -1510,7 +1516,7 @@ def _gres_with_gpus(value, n):
             parts.append(str(n))                       # gpu or gpu:type (one GPU) -> add the count
         else:
             parts[-1] = str(n)
-        items[k] = ":".join(parts)
+        items[k] = ":".join(parts) + bind
     return ",".join(items)
 
 
@@ -1550,7 +1556,10 @@ def fix_script(script_text, sbatch_lines):
         if not m or _SBATCH_KEY[m.group(2)] not in wanted:
             continue
         key = _SBATCH_KEY[m.group(2)]
-        new = "%s--%s=%s%s%s" % (m.group(1), key, wanted[key], m.group(5), m.group(6) or "")
+        value = wanted[key]
+        if key == "gpus" and ":" in m.group(4):          # --gpus=a100:4: keep the GPU type
+            value = m.group(4).rsplit(":", 1)[0] + ":" + value
+        new = "%s--%s=%s%s%s" % (m.group(1), key, value, m.group(5), m.group(6) or "")
         seen.add(key)
         if new != line:
             lines[i] = new
@@ -1570,14 +1579,21 @@ def fix_script(script_text, sbatch_lines):
 
 def plan_fix_script(result, script, script_name="job.sh", user=None):
     """Apply the typical-job advice for a job script (no file access; used by the CLI and the web API).
-    Returns {"name", "status": "fixed" | "no_profile" | "well_sized", "runs", "message", "recommendations",
+    Returns {"name", "status": "fixed" | "no_profile" | "well_sized" | "ambiguous", "runs", "message", "recommendations",
     "script" (new text, fixed only), "diff" (unified diff lines), "warnings"}."""
     import difflib
     name = script_job_name(script, script_name)
     profiles = [p for p in result["summary"].get("profiles", []) if p["name"] == name]
-    if len(profiles) > 1 and user:
+    if user:
         profiles = [p for p in profiles if p["user"] == user] or profiles
     plan = {"name": name, "runs": 0, "recommendations": [], "script": None, "diff": [], "warnings": []}
+    users = sorted(set(p["user"] for p in profiles))
+    if len(users) > 1:
+        # Never size one person's script from someone else's runs
+        plan.update(status="ambiguous", message="Several users run jobs named '%s' (%s): choose whose runs to use "
+                                                "(export one user's jobs, sacct -u USER, or set \"user\" in the web API)."
+                                                % (name, ", ".join(users)))
+        return plan
     if not profiles:
         runs = sum(1 for j in result["jobs"] if j.get("name") == name and j["state"].startswith("COMPLETED"))
         plan.update(status="no_profile", runs=runs,
@@ -1589,7 +1605,23 @@ def plan_fix_script(result, script, script_name="job.sh", user=None):
     if not p["sbatch"]:
         plan.update(status="well_sized", message="'%s' (%d runs) is already well sized." % (name, p["runs"]))
         return plan
-    new_text, _ = fix_script(script, p["sbatch"])
+    sbatch = list(p["sbatch"])
+    sbatch_opts = re.findall(r"(?m)^\s*#SBATCH\s+(--ntasks(?:-per-node)?|-n|--gpus-per-node|--gpus-per-task|"
+                             r"--gpus-per-socket)\b", script)
+    if any(o in ("--ntasks", "--ntasks-per-node", "-n") for o in sbatch_opts) and any(
+            s.startswith("#SBATCH --cpus-per-task") for s in sbatch):
+        sbatch = [s for s in sbatch if not s.startswith("#SBATCH --cpus-per-task")]
+        plan["warnings"].append("The script sets --ntasks: CPUs are per task there, so the --cpus-per-task advice "
+                                "was left out. Lower --ntasks by hand if the tasks are mostly idle.")
+    if any(o.startswith("--gpus-per-") for o in sbatch_opts) and any(s.startswith("#SBATCH --gpus=") for s in sbatch):
+        sbatch = [s for s in sbatch if not s.startswith("#SBATCH --gpus=")]
+        plan["warnings"].append("The script asks for GPUs per node/task/socket: the --gpus advice (a job total) was "
+                                "left out. Lower that setting by hand if the GPUs are mostly idle.")
+    if not sbatch:
+        plan.update(status="well_sized", message="'%s' (%d runs): nothing ClusterFlow can safely change in this "
+                                                 "script." % (name, p["runs"]))
+        return plan
+    new_text, _ = fix_script(script, sbatch)
     base, ext = os.path.splitext(script_name)
     out_name = base + ".clusterflow" + (ext or ".sh")
     plan.update(status="fixed", script=new_text, out_name=out_name,
@@ -1597,7 +1629,7 @@ def plan_fix_script(result, script, script_name="job.sh", user=None):
                 diff=list(difflib.unified_diff(script.splitlines(), new_text.splitlines(), script_name, out_name,
                                                lineterm="")))
     fixed_threads = re.findall(r"\b((?:OMP|MKL|OPENBLAS)_NUM_THREADS=\d+)", script)
-    if fixed_threads and any(line.startswith("#SBATCH --cpus-per-task") for line in p["sbatch"]):
+    if fixed_threads and any(line.startswith("#SBATCH --cpus-per-task") for line in sbatch):
         plan["warnings"].append("The script sets %s itself; use $SLURM_CPUS_PER_TASK instead so the thread count "
                                 "follows the new --cpus-per-task." % ", ".join(sorted(set(fixed_threads))))
     return plan

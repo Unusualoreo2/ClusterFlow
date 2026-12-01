@@ -590,6 +590,9 @@ def summarize_profiles(results, min_runs=None):
         p_el = percentile(el, 95) if len(el) >= time_min_runs else None
         time_need = int(ceil(p_el * 1.5 / 900.0)) * 900 if p_el is not None else None
         time_req = percentile(limits, 50)
+        # Multi-node runs: CPUs and GPUs are spread over nodes and tasks, so --cpus-per-task / --gpus totals would be
+        # wrong (the per-job advice names --nodes / --ntasks instead); memory and time advice still apply
+        multi_node = any((r.get("nodes") or 1) > 1 for r in runs)
         gpu_runs = [r for r in runs if r.get("alloc_gpus") and r.get("gpu_utilization") is not None]
         busy_gpus = [r["gpu_utilization"] / 100.0 * r["alloc_gpus"] for r in gpu_runs]
         gpu_alloc = [r["alloc_gpus"] for r in runs if r.get("alloc_gpus")]
@@ -598,7 +601,7 @@ def summarize_profiles(results, min_runs=None):
         gpus_need = max(1, int(ceil(p_gpus * 1.2))) if p_gpus is not None else None
         recs = []
         sbatch = []
-        if cpus_need is not None and cpus_req and cpus_need < cpus_req:
+        if cpus_need is not None and cpus_req and cpus_need < cpus_req and not multi_node:
             recs.append("Across %d runs, at most %.1f cores were busy in 90%% of runs: request --cpus-per-task=%d "
                         "instead of %d." % (len(cores), p_cores, cpus_need, cpus_req))
             sbatch.append("#SBATCH --cpus-per-task=%d" % cpus_need)
@@ -610,7 +613,7 @@ def summarize_profiles(results, min_runs=None):
             recs.append("Across %d runs, 95%% finished within %s: request --time=%s instead of %s."
                         % (len(el), _hms(p_el), _slurm_time(time_need), _hms(time_req)))
             sbatch.append("#SBATCH --time=%s" % _slurm_time(time_need))
-        if gpus_need is not None and gpus_req and gpus_need < gpus_req:
+        if gpus_need is not None and gpus_req and gpus_need < gpus_req and not multi_node:
             recs.append("Across %d runs, at most %.1f GPUs were busy in 90%% of runs: request --gpus=%d instead of %d."
                         % (len(busy_gpus), p_gpus, gpus_need, gpus_req))
             sbatch.append("#SBATCH --gpus=%d" % gpus_need)
