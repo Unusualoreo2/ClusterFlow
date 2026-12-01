@@ -548,8 +548,46 @@
             }
         }
 
-        // Show error
+        // Remove every error message (showError used to add a new box each time)
+        function clearErrors() {
+            document.querySelectorAll('.error-box').forEach(box => box.remove());
+        }
+
+        // Error text from a failed response: FastAPI's {"detail": "..."}, a 422 list of {msg}, or the HTTP status
+        // when the body is not JSON (a proxy's HTML page used to show "Unexpected token")
+        function errorMessage(response, fallback) {
+            const status = ' (' + response.status + (response.statusText ? ' ' + response.statusText : '') + ')';
+            return response.text().then(raw => {
+                let detail = null;
+                try {
+                    detail = JSON.parse(raw).detail;
+                } catch (e) {
+                    detail = null;
+                }
+                if (typeof detail === 'string' && detail) return detail;
+                if (Array.isArray(detail)) {
+                    const msgs = detail.map(d => (d && typeof d.msg === 'string') ? d.msg : '').filter(m => m);
+                    if (msgs.length) return msgs.join('; ');
+                }
+                return fallback + status;
+            }, () => fallback + status);
+        }
+
+        // Job script file for the fix-script panel: its name is kept across re-analyses (used for the job name)
+        const fixScriptInput = document.getElementById('fixScriptInput');
+        let fixScriptName = 'job.sh';
+        document.getElementById('fixScriptFile').addEventListener('change', function () {
+            const file = this.files[0];
+            if (!file) return;
+            fixScriptName = file.name;
+            const reader = new FileReader();
+            reader.onload = function (e) { fixScriptInput.value = e.target.result; };
+            reader.readAsText(file);
+        });
+
+        // Show error (one box at a time)
         function showError(message) {
+            clearErrors();
             const errorBox = document.createElement('div');
             errorBox.className = 'error-box';
             errorBox.textContent = message;
@@ -559,6 +597,7 @@
         // Analyze text
         function analyzeText(text) {
             lastText = text;
+            clearErrors();
             setLoading(true);
             fetch('/api/analyze-text', {
                 method: 'POST',
@@ -569,8 +608,8 @@
             })
                 .then(response => {
                     if (!response.ok) {
-                        return response.json().then(errorData => {
-                            throw new Error(errorData.detail || "Analysis failed");
+                        return errorMessage(response, 'Analysis failed').then(message => {
+                            throw new Error(message);
                         });
                     }
                     return response.json();
@@ -579,6 +618,8 @@
                     displayResults(data);
                 })
                 .catch(error => {
+                    // Do not leave the previous analysis on screen under a new error
+                    resultsSection.style.display = 'none';
                     showError("Error: " + error.message);
                 })
                 .finally(() => {
@@ -764,8 +805,7 @@
         // Display results
         function displayResults(data) {
             // Clear previous error messages
-            const existingError = document.querySelector('.error-box');
-            if (existingError) existingError.remove();
+            clearErrors();
 
             resultsSection.style.display = 'block';
 
@@ -951,20 +991,10 @@
             });
 
             // Right-size a job script (POST /api/fix-script); everything is shown with textContent
-            const fixScriptInput = document.getElementById('fixScriptInput');
             const fixScriptMessage = document.getElementById('fixScriptMessage');
             const fixScriptRecs = document.getElementById('fixScriptRecs');
             const fixScriptDiff = document.getElementById('fixScriptDiff');
             const fixScriptDownload = document.getElementById('fixScriptDownload');
-            let fixScriptName = 'job.sh';
-            document.getElementById('fixScriptFile').onchange = function () {
-                const file = this.files[0];
-                if (!file) return;
-                fixScriptName = file.name;
-                const reader = new FileReader();
-                reader.onload = function (e) { fixScriptInput.value = e.target.result; };
-                reader.readAsText(file);
-            };
             document.getElementById('fixScriptBtn').onclick = function () {
                 fetch('/api/fix-script', {
                     method: 'POST',
@@ -972,10 +1002,14 @@
                     body: JSON.stringify({text: lastText, script: fixScriptInput.value, filename: fixScriptName,
                                           user: document.getElementById('fixScriptUser').value.trim()})
                 })
-                    .then(response => response.json().then(body => {
-                        if (!response.ok) throw new Error(body.detail || 'Could not right-size the script');
-                        return body;
-                    }))
+                    .then(response => {
+                        if (!response.ok) {
+                            return errorMessage(response, 'Could not right-size the script').then(message => {
+                                throw new Error(message);
+                            });
+                        }
+                        return response.json();
+                    })
                     .then(plan => {
                         fixScriptMessage.textContent = plan.message + (plan.warnings.length ? ' ' + plan.warnings.join(' ') : '');
                         fixScriptRecs.textContent = '';
@@ -1010,7 +1044,11 @@
                     body: JSON.stringify({text: lastText})
                 })
                     .then(response => {
-                        if (!response.ok) throw new Error('Could not build the HTML report');
+                        if (!response.ok) {
+                            return errorMessage(response, 'Could not build the HTML report').then(message => {
+                                throw new Error(message);
+                            });
+                        }
                         return response.text();
                     })
                     .then(page => {

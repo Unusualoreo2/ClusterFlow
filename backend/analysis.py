@@ -5,7 +5,7 @@ Slurm job efficiency analysis functions.
 import gc
 import re
 from datetime import datetime, timedelta
-from math import ceil
+from math import ceil, isfinite
 from operator import itemgetter
 
 EXPORT_COMMAND = ("sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,"
@@ -96,6 +96,8 @@ def load_settings(text):
             v = int(value) if key in INT_SETTINGS else float(value)
         except ValueError:
             raise ValueError("line %d: '%s' needs a number" % (n, key))
+        if not isfinite(v):  # 'inf', 'nan' and '1e400' parse as floats but break the advice maths
+            raise ValueError("line %d: '%s' needs a finite number" % (n, key))
         if ((key in INT_SETTINGS and v < 1) or (key == "memory_margin" and v < 1)
                 or (key == "memory_confidence_share" and not 0 <= v <= 1)):
             raise ValueError("line %d: '%s' is out of range" % (n, key))

@@ -9,7 +9,7 @@ Slurm job efficiency analysis functions.
 import gc
 import re
 from datetime import datetime, timedelta
-from math import ceil
+from math import ceil, isfinite
 from operator import itemgetter
 
 EXPORT_COMMAND = ("sacct -P --units=M -S now-7days --format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,"
@@ -100,6 +100,8 @@ def load_settings(text):
             v = int(value) if key in INT_SETTINGS else float(value)
         except ValueError:
             raise ValueError("line %d: '%s' needs a number" % (n, key))
+        if not isfinite(v):  # 'inf', 'nan' and '1e400' parse as floats but break the advice maths
+            raise ValueError("line %d: '%s' needs a finite number" % (n, key))
         if ((key in INT_SETTINGS and v < 1) or (key == "memory_margin" and v < 1)
                 or (key == "memory_confidence_share" and not 0 <= v <= 1)):
             raise ValueError("line %d: '%s' is out of range" % (n, key))
@@ -1733,6 +1735,9 @@ import csv
 import copy
 import html
 import re
+import codecs
+import io
+import math
 
 
 
@@ -1976,6 +1981,55 @@ def _hms_text(seconds):
 def fail(msg):
     print("clusterflow: " + msg, file=sys.stderr)
     sys.exit(2)
+
+
+def _finite_float(value):
+    """argparse type: a finite number ('nan' and 'inf' would print NaN/Infinity into --json)."""
+    try:
+        v = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("'%s' is not a number" % value)
+    if not math.isfinite(v):
+        raise argparse.ArgumentTypeError("'%s' is not a finite number" % value)
+    return v
+
+
+def _int_at_least(low):
+    """argparse type: a whole number >= low."""
+    def check(value):
+        try:
+            v = int(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError("'%s' is not a whole number" % value)
+        if v < low:
+            raise argparse.ArgumentTypeError("must be %d or more (got %s)" % (low, value))
+        return v
+    return check
+
+
+def _safe_console():
+    """On an ASCII-only console (Python 3.6 with LANG=C) print '?' for characters such as '£' instead of crashing."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        enc = getattr(stream, "encoding", None)
+        if not enc or not hasattr(stream, "buffer"):
+            continue
+        try:
+            if codecs.lookup(enc).name.startswith("utf-") or getattr(stream, "errors", None) == "replace":
+                continue
+        except LookupError:
+            pass
+        stream.flush()
+        setattr(sys, name, io.TextIOWrapper(stream.detach(), encoding=enc if _known(enc) else "ascii",
+                                            errors="replace", line_buffering=True))
+
+
+def _known(enc):
+    try:
+        codecs.lookup(enc)
+        return True
+    except LookupError:
+        return False
 
 
 def fmt_wait(s):
@@ -2428,19 +2482,38 @@ def anonymise(result):
 
 
 def _user_file(user):
-    """Safe file name for a user's report; never 'index.html' (the overview)."""
+    """Safe file name for a user's report; never 'index.html' (the overview). May collide: use _user_files."""
     base = re.sub(r"[^A-Za-z0-9._-]", "_", user)
-    return ("index_user" if base == "index" else base) + ".html"
+    return ("index_user" if base.lower() == "index" else base or "user") + ".html"
 
 
-def users_index_html(per_user, cluster):
+def _user_files(users):
+    """{user: file name}, unique even on case-insensitive file systems and never 'index.html'.
+
+    Names that need no change ('a_b') keep their plain file; the others ('a@b', 'index', non-ASCII names) get
+    _2, _3, ... when their safe name is taken."""
+    used = {"index.html"}
+    out = {}
+    for u in sorted(users, key=lambda u: (_user_file(u) != u + ".html", u)):
+        stem = _user_file(u)[:-len(".html")]
+        name, n = stem + ".html", 1
+        while name.lower() in used:
+            n += 1
+            name = "%s_%d.html" % (stem, n)
+        used.add(name.lower())
+        out[u] = name
+    return out
+
+
+def users_index_html(per_user, cluster, files=None):
     """Overview page: one row per user, most wasted core-hours first, linking to each report."""
+    files = files or _user_files(per_user)
     rows = sorted(per_user.items(), key=lambda kv: (-(kv[1]["summary"]["total_wasted_core_hours"] or 0), kv[0]))
     body = []
     for u, r in rows:
         s = r["summary"]
         body.append('<tr><td><a href="%s">%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
-            html.escape(_user_file(u)), html.escape(u), num(s["job_count"], 0), pct(s["avg_cpu_efficiency"]),
+            html.escape(files[u]), html.escape(u), num(s["job_count"], 0), pct(s["avg_cpu_efficiency"]),
             pct(s["avg_memory_efficiency"]), num(s["total_wasted_core_hours"])))
     return ("""<!doctype html>
 <html lang="en">
@@ -2471,6 +2544,7 @@ th, td { text-align: left; padding: .3rem .75rem .3rem 0; border-bottom: 1px sol
 def write_user_reports(text, args, cluster_summary):
     """One HTML report per non-empty user in DIR, each covering only that user's jobs (text parsed once)."""
     per_user = analyze_by_user(text)
+    files = _user_files(per_user)
     try:
         os.makedirs(args.split_by_user, exist_ok=True)
         cluster = {"avg_cpu_efficiency": cluster_summary["avg_cpu_efficiency"],
@@ -2480,20 +2554,20 @@ def write_user_reports(text, args, cluster_summary):
             cost = estimate_cost(result["summary"], args.cpu_hour_cost, args.gpu_hour_cost, args.currency)
             if cost:
                 result["cost"] = cost
-            name = _user_file(u)
-            with open(os.path.join(args.split_by_user, name), "w", encoding="utf-8") as f:
+            with open(os.path.join(args.split_by_user, files[u]), "w", encoding="utf-8") as f:
                 f.write(html_report(result, args.top, "Report for %s" % u))
     except OSError as e:
         fail("cannot write per-user reports: %s" % e)
     try:
         with open(os.path.join(args.split_by_user, "index.html"), "w", encoding="utf-8") as f:
-            f.write(users_index_html(per_user, cluster))
+            f.write(users_index_html(per_user, cluster, files))
     except OSError as e:
         fail("cannot write the overview page: %s" % e)
     print("clusterflow: wrote %d per-user reports to %s" % (len(per_user), args.split_by_user), file=sys.stderr)
 
 
 def main(argv=None):
+    _safe_console()
     parser = argparse.ArgumentParser(
         prog="clusterflow",
         description="Shows how much of their Slurm requests your jobs actually used, and what to request next time.",
@@ -2507,9 +2581,9 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version="clusterflow " + VERSION)
     parser.add_argument("file", nargs="?", default=None, help="path to a sacct export, or '-' for stdin")
-    parser.add_argument("--days", type=int, metavar="N", help="ignore FILE and run sacct for the last N days (default when FILE is omitted: 7 days)")
+    parser.add_argument("--days", type=_int_at_least(1), metavar="N", help="ignore FILE and run sacct for the last N days (default when FILE is omitted: 7 days)")
     parser.add_argument("--all-users", action="store_true", help="add '-a' to sacct (admins)")
-    parser.add_argument("--top", type=int, default=5, metavar="N", help="how many jobs to list (default 5)")
+    parser.add_argument("--top", type=_int_at_least(0), default=5, metavar="N", help="how many jobs to list (default 5)")
     parser.add_argument("--json", action="store_true", help="print the full analysis as JSON instead of the text report")
     parser.add_argument("--csv", metavar="PATH", help="also write a CSV report to PATH")
     parser.add_argument("--html", metavar="PATH", help="also write a self-contained HTML report to PATH (open, print or email it)")
@@ -2518,9 +2592,9 @@ def main(argv=None):
     parser.add_argument("--compare", metavar="BEFORE", help="also analyse an earlier sacct export and show what changed since then")
     parser.add_argument("--anonymise", "--anonymize", action="store_true",
                         help="replace user names, job names and job IDs with neutral labels (safe to share)")
-    parser.add_argument("--cpu-hour-cost", type=float, default=None, metavar="RATE",
+    parser.add_argument("--cpu-hour-cost", type=_finite_float, default=None, metavar="RATE",
                          help="your centre's price per core-hour, to show what wasted CPU time costs")
-    parser.add_argument("--gpu-hour-cost", type=float, default=None, metavar="RATE",
+    parser.add_argument("--gpu-hour-cost", type=_finite_float, default=None, metavar="RATE",
                          help="your centre's price per GPU-hour, to show what idle GPU time costs")
     parser.add_argument("--currency", default="£", metavar="SYMBOL", help="currency symbol for costs (default: £)")
     parser.add_argument("--config", metavar="FILE",
@@ -2592,17 +2666,26 @@ def main(argv=None):
             print("Demo: built-in sample data (made up for illustration, not from a real cluster)")
         print(report(result, args.top))
 
+    # Write every requested file even if one of them fails (each failure is reported at once), then exit 2
+    failed = False
     if args.csv:
-        write_csv(result, args.csv)
+        try:
+            write_csv(result, args.csv)
+        except OSError as e:
+            print("clusterflow: cannot write CSV report: %s" % e, file=sys.stderr)
+            failed = True
     if args.html:
         banner = "Demo: built-in sample data (made up for illustration, not from a real cluster)" if args.demo else None
         try:
             with open(args.html, "w", encoding="utf-8") as f:
                 f.write(html_report(result, args.top, banner))
         except OSError as e:
-            fail("cannot write HTML report: %s" % e)
+            print("clusterflow: cannot write HTML report: %s" % e, file=sys.stderr)
+            failed = True
     if args.split_by_user:
-        write_user_reports(text, args, result["summary"])
+        write_user_reports(text, args, result["summary"])  # exits 2 itself if it cannot write
+    if failed:
+        sys.exit(2)
 
     return 0
 
