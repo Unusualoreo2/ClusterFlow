@@ -192,7 +192,11 @@ def _parse_duration_unsafe(text):
     if "-" in text:
         days, time_part = text.split("-", 1)
         days = int(days)
-        hours, minutes, seconds = map(float, time_part.split(":"))
+        # Slurm's day forms are D-HH, D-HH:MM and D-HH:MM:SS (after a day, two fields are hours:minutes)
+        parts = time_part.split(":")
+        if len(parts) > 3:
+            raise ValueError(text)
+        hours, minutes, seconds = map(float, parts + ["0"] * (3 - len(parts)))
         total_seconds = days * 24 * 3600 + hours * 3600 + minutes * 60 + seconds
     # Handle HH:MM:SS format
     elif text.count(":") == 2:
@@ -291,6 +295,15 @@ def _parse_req_mem_unsafe(text, alloc_cpus, nodes=1):
     return None
 
 
+_SLURM_MESSAGE = re.compile(r"^\s*﻿?([\w.-]+:\s*)?(error|warning|fatal|info|verbose|debug\d?)\s*:", re.I)
+
+
+def _is_slurm_message(line):
+    """A Slurm log line ('sacct: error: ...', 'sacct: warning: ...') that ends up in the export when stderr is
+    redirected too (2>&1) or pasted: not a header or job row. Job IDs and column names never look like this."""
+    return ":" in line and _SLURM_MESSAGE.match(line) is not None
+
+
 def read_sacct(text):
     """
     Read sacct output into list of dictionaries.
@@ -304,8 +317,8 @@ def read_sacct(text):
     if not text:
         return []
     
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not _is_slurm_message(line)]
+
     if not lines:
         return []
     
@@ -706,6 +719,12 @@ def analyze_job(job):
     nodes = _safe(float, nodes_str) if nodes_str else None
     nodes = int(nodes) if nodes is not None and nodes >= 1 and nodes == int(nodes) else 1
     req_mem_mb = parse_req_mem(req_mem_str, alloc_cpus, nodes)
+    if not req_mem_mb and req_mem_str == job.get("ReqMem"):
+        # ReqMem "0n" / "0" (--mem=0: all of a node's memory, older Slurm) or unreadable: the real allocation is in
+        # the TRES mem= (a job total over nodes) or AllocMem
+        fallback = parse_req_mem(tres.get("mem", "") or job.get("AllocMem", ""), alloc_cpus, nodes)
+        if fallback:
+            req_mem_mb = fallback
     if req_mem_mb is not None and nodes > 1:
         req_mem_mb = req_mem_mb / nodes
     max_rss_mb = parse_mem_mb(max_rss_str)
@@ -1205,7 +1224,7 @@ def _header_columns(text):
     Lets a header-only export be told apart from one that lacks the required columns."""
     for line in (text or "").splitlines():
         line = line.strip()
-        if line:
+        if line and not _is_slurm_message(line):
             delimiter = next((d for d in ("\t", "|", ",") if d in line), "|")
             return {_canonical(h) for h in line.split(delimiter)}
     return set()
