@@ -1,4 +1,4 @@
-"""Typical-job GPU advice (v0.39): repeated GPU jobs sized from p90 busy GPUs x 1.2 (busy GPUs = gres/gpuutil % x GPUs),
+"""Typical-job GPU advice (v0.39): repeated GPU jobs sized from p90 busy GPUs x 1.2 (busy GPUs = per-GPU utilisation x GPUs),
 advice only when fewer than the median request; --fix-script rewrites --gpus/-G, or the count in --gres=gpu[:type]:N."""
 import os
 import sys
@@ -18,7 +18,7 @@ def gpu_rows(name, gpus, utils, start=100):
         jid = start + i
         out += ("%d|%s|u|gpu|COMPLETED|01:00:00|02:00:00|8|08:00:00|32G||cpu=8,gres/gpu=%d,mem=32G,node=1|\n"
                 "%d.batch|batch|||COMPLETED|01:00:00||8|08:00:00||20000M|cpu=8,gres/gpu=%d|gres/gpuutil=%d\n"
-                % (jid, name, gpus, jid, gpus, u))
+                % (jid, name, gpus, jid, gpus, u * gpus))     # u is per GPU; Slurm sums over GPUs
     return out
 
 
@@ -45,7 +45,7 @@ def test_single_idle_gpu_left_to_per_job_advice():
 
 
 def test_no_gpu_utilisation_recorded_no_advice():
-    text = gpu_rows("train", 4, [25, 25, 25]).replace("gres/gpuutil=25", "")
+    text = gpu_rows("train", 4, [25, 25, 25]).replace("gres/gpuutil=100", "")
     p = profile(text)
     assert p["gpus_needed"] is None and p["measured"]["gpu"] == 0 and p["gpus_requested"] == 4
 

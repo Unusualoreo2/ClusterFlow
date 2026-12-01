@@ -483,12 +483,21 @@ def merge_steps(rows):
         winning_row = None
         utils = []
         for row in all_rows:
-            # Highest GPU utilisation recorded on the job or any of its steps (TRESUsageInAve gres/gpuutil)
-            ave = row.get("TRESUsageInAve")
-            if ave and (type(ave) is not str or "gres/gpuutil" in ave):  # _gpu_util_of's own test, inlined
-                util = _gpu_util_of(ave)
-                if util is not None:
-                    utils.append(util)
+            # GPU utilisation summed over the step's GPUs and tasks (largest step wins). Slurm's gres/gpuutil is a
+            # SUM over the GPUs a task uses, not an average (gpu_nvml.c gpu_p_usage_read adds each device's smUtil),
+            # and TRESUsageInAve averages over tasks, so the step total is Tot, else Ave x NTasks; analyze_job
+            # divides by the job's GPUs (v0.39 fix: 1 busy GPU of 4 read as 100% "busy")
+            tot = row.get("TRESUsageInTot")
+            util = _gpu_util_of(tot) if tot and (type(tot) is not str or "gres/gpuutil" in tot) else None
+            if util is None:
+                ave = row.get("TRESUsageInAve")
+                if ave and (type(ave) is not str or "gres/gpuutil" in ave):  # _gpu_util_of's own test, inlined
+                    util = _gpu_util_of(ave)
+                    if util is not None:
+                        tasks = _safe(float, row.get("NTasks"))
+                        util *= tasks if tasks and tasks >= 1 else 1
+            if util is not None:
+                utils.append(util)
             rss_text = row.get("MaxRSS")
             if rss_text:
                 rss_mb = parse_mem_mb(rss_text)
@@ -889,7 +898,9 @@ def analyze_job(job):
     if not alloc_gpus:
         alloc_gpus_text = get("AllocGPUs")
         alloc_gpus = int(_safe(float, alloc_gpus_text) or 0) if alloc_gpus_text else 0
-    gpu_util = _safe(float, get("_gpu_util")) if alloc_gpus else None
+    # _gpu_util is summed over GPUs (see merge_steps): per-GPU average, capped at 100% (sampling can overshoot)
+    gpu_util_sum = _safe(float, get("_gpu_util")) if alloc_gpus else None
+    gpu_util = min(100.0, gpu_util_sum / alloc_gpus) if gpu_util_sum is not None else None
 
     # Parse durations (the parsers' caches are read here first: this runs for every job; v0.39 speed)
     durations = _DURATION_CACHE

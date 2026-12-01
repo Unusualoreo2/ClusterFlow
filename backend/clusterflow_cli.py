@@ -321,7 +321,7 @@ def _demo_sacct():
         rows.append(job(4471501 + i, "train_net", "ocallaghan", "gpu", "COMPLETED", 16 + 2 * i, 240,
                         "06:00:00", "08:00:00", 8, "40:00:00", "64G", "50000M",
                         tres="billing=8,cpu=8,gres/gpu=4,mem=64G,node=1",
-                        util="cpu=40:00:00,gres/gpuutil=18,mem=50000M"))
+                        util="cpu=40:00:00,gres/gpuutil=72,mem=50000M"))
     for i in range(12):
         rows.append(job("4472000_%d" % (i + 1), "param_sweep", "rbrennan", "compute", "COMPLETED", 18, 5 * i,
                         "00:20:00", "04:00:00", 4, "00:25:00", "8G", "900M"))

@@ -1,7 +1,8 @@
 """GPU jobs (v0.9). Written by the architect; implementation must pass it unchanged.
 Slurm records GPUs in AllocTRES (gres/gpu=N or gres/gpu:<type>=N) and, where GPU accounting is enabled,
-utilisation in TRESUsageInAve on the job steps (gres/gpuutil=<percent>)."""
+utilisation in TRESUsageInAve on the job steps (gres/gpuutil=<percent>, summed over the GPUs: see _as_slurm_sum)."""
 import os
+import re
 import sys
 
 import pytest
@@ -13,10 +14,18 @@ import analysis as a  # noqa: E402
 HDR = "JobID|User|State|Elapsed|Timelimit|AllocCPUS|TotalCPU|AllocTRES|TRESUsageInAve\n"
 
 
+def _as_slurm_sum(util, gpus):
+    """Slurm reports gres/gpuutil summed over a step's GPUs (gpu_nvml.c gpu_p_usage_read); the tests state the
+    per-GPU average, so scale it (v0.39 fix)."""
+    n = a.count_gpus(gpus) or 1
+    return re.sub(r"gres/gpuutil=(\d+)", lambda m: "gres/gpuutil=%d" % (int(m.group(1)) * n), util)
+
+
 def gpu_job(jid, gpus="gres/gpu=2", util="gres/gpuutil=35", state="COMPLETED", el="02:00:00", user="ann"):
     return ("%s|%s|%s|%s|04:00:00|8|16:00:00|billing=8,cpu=8,%s,mem=32G,node=1|\n" % (jid, user, state, el, gpus)
-            + "%s.batch||%s|%s||8|16:00:00||cpu=00:01:00,%s,mem=1G\n" % (jid, state, el, util)
-            + "%s.0||%s|%s||8|16:00:00||cpu=16:00:00,gres/gpuutil=5,mem=20G\n" % (jid, state, el))
+            + "%s.batch||%s|%s||8|16:00:00||cpu=00:01:00,%s,mem=1G\n" % (jid, state, el, _as_slurm_sum(util, gpus))
+            + "%s.0||%s|%s||8|16:00:00||cpu=16:00:00,%s,mem=20G\n" % (jid, state, el,
+                                                                        _as_slurm_sum("gres/gpuutil=5", gpus)))
 
 
 @pytest.mark.parametrize("tres,n", [

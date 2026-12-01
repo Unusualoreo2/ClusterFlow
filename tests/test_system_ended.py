@@ -89,7 +89,7 @@ def test_group_and_fix_first_ignore_system_ended():
 
 def test_idle_gpu_hours_leave_out_system_ended():
     head = HEAD.strip() + "|AllocTRES|TRESUsageInAve\n"
-    tail = "|cpu=4,gres/gpu=2,mem=4G|gres/gpuutil=10\n"
+    tail = "|cpu=4,gres/gpu=2,mem=4G|gres/gpuutil=20\n"     # 10% per GPU, summed over 2 GPUs as Slurm does
     r = analysis.analyze(head + row(1, "PREEMPTED").rstrip("\n") + tail + row(2, "COMPLETED").rstrip("\n") + tail)
     jobs = by_id(r)
     expected = jobs["2"]["gpu_hours"] * 0.9
