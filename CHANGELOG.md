@@ -7,6 +7,15 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 ### Added
 - `--check-script JOB.sh`: checks a job script for common mistakes before you submit it, with line numbers: settings sbatch rejects or silently ignores (`#SBATCH` after the first command, `# SBATCH` typos, misspelt options, bad `--time`, two memory options, no `#!`, Windows line breaks), thread counts that do not match `--cpus-per-task`, GPUs that look unused, `srun`/`mpirun` task counts, idle `--ntasks`, missing log folders. Exit code 1 on errors (`--check-script job.sh && sbatch job.sh`). With an export it also checks the job name's past runs (oversized requests, repeated out-of-memory or timeout with the same request). Also `POST /api/check-script` and a **Check script** button on the web page.
 
+### Fixed
+- `--split-by-user`: users whose names map to the same file (`a@b` / `a_b`, `Bob` / `bob`, `index` / `index_user`, non-ASCII names) each get their own report (`_2`, `_3`, ...); the overview links and the report count are now right.
+- `--csv` to a folder that does not exist gives a clear error instead of a traceback; `--html` is still written.
+- `inf` / `nan` are rejected in the centre settings file and in `--cpu-hour-cost` / `--gpu-hour-cost` (they gave a crash or invalid JSON).
+- `--top` below 0 and `--days` below 1 are rejected.
+- No crash on a console that only accepts ASCII (Python 3.6 with `LANG=C`): characters such as `£` print as `?`.
+- Web API: text with an invalid character (lone surrogate) gives a 400 error, not a server error; JSON bodies over 20 MB are refused before they are read.
+- Web page: error messages are readable for any error response, only one error box is shown, old results are hidden after a failed analysis, and the chosen job-script file name is kept when the data are analysed again.
+
 ## [0.39] - 2026-12-01
 
 ### Changed
