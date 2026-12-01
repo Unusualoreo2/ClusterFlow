@@ -33,8 +33,9 @@ def test_values_match_the_advice():
 
 
 def test_only_settings_with_advice():
-    # train_net peaks at 50000M of 64G every run: largest peak x 1.5 is over the request, so no --mem advice
-    assert profiles()["train_net"]["sbatch"] == []
+    # train_net peaks at 50000M of 64G every run: largest peak x 1.5 is over the request, so no --mem advice;
+    # it keeps 4 GPUs 18% busy (0.7 GPUs), so --gpus=1 (GPU advice for typical jobs, v0.39)
+    assert profiles()["train_net"]["sbatch"] == ["#SBATCH --gpus=1"]
     assert profiles()["param_sweep"]["sbatch"][1] == "#SBATCH --mem=1350M"
     assert profiles()["md_run"]["sbatch"] == []
 

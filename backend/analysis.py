@@ -539,6 +539,8 @@ def summarize_profiles(results, min_runs=None):
     """Advice per (user, job name) from >= min_runs COMPLETED runs, sized to near-worst runs:
     p90 busy cores x 1.2, largest peak memory x 1.5, p95 run time x 1.5 (rounded up to 15 min).
     Time advice also needs SETTINGS["time_min_runs"] runs (default 5) when that is more than min_runs.
+    GPU jobs (v0.39): p90 busy GPUs (gres/gpuutil x GPUs) x 1.2 from runs with GPU utilisation recorded; advice
+    only when that is fewer GPUs than the median request. An unused single GPU is left to the per-job advice.
     Memory uses the largest peak, not p95: on real CC-IN2P3 history (docs/validation-eagle.md) it cut would-be
     out-of-memory runs from 2.2% to 0.8% at about the same saving, and an OOM kill loses the whole run.
     Compared with the median request. Sorted by wasted core-hours (desc), then user, name."""
@@ -575,6 +577,12 @@ def summarize_profiles(results, min_runs=None):
         p_el = percentile(el, 95) if len(el) >= time_min_runs else None
         time_need = int(ceil(p_el * 1.5 / 900.0)) * 900 if p_el is not None else None
         time_req = percentile(limits, 50)
+        gpu_runs = [r for r in runs if r.get("alloc_gpus") and r.get("gpu_utilization") is not None]
+        busy_gpus = [r["gpu_utilization"] / 100.0 * r["alloc_gpus"] for r in gpu_runs]
+        gpu_alloc = [r["alloc_gpus"] for r in runs if r.get("alloc_gpus")]
+        gpus_req = percentile(gpu_alloc, 50) if gpu_alloc else None
+        p_gpus = percentile(busy_gpus, 90) if len(busy_gpus) >= min_runs else None
+        gpus_need = max(1, int(ceil(p_gpus * 1.2))) if p_gpus is not None else None
         recs = []
         sbatch = []
         if cpus_need is not None and cpus_req and cpus_need < cpus_req:
@@ -589,12 +597,17 @@ def summarize_profiles(results, min_runs=None):
             recs.append("Across %d runs, 95%% finished within %s: request --time=%s instead of %s."
                         % (len(el), _hms(p_el), _slurm_time(time_need), _hms(time_req)))
             sbatch.append("#SBATCH --time=%s" % _slurm_time(time_need))
+        if gpus_need is not None and gpus_req and gpus_need < gpus_req:
+            recs.append("Across %d runs, at most %.1f GPUs were busy in 90%% of runs: request --gpus=%d instead of %d."
+                        % (len(busy_gpus), p_gpus, gpus_need, gpus_req))
+            sbatch.append("#SBATCH --gpus=%d" % gpus_need)
         profiles.append({
             "user": user, "name": name, "runs": n,
-            "measured": {"cpu": len(cores), "memory": len(rss), "time": len(el)},
+            "measured": dict({"cpu": len(cores), "memory": len(rss), "time": len(el)}, **({"gpu": len(busy_gpus)} if gpus_req else {})),
             "cpus_requested": cpus_req, "cpus_needed": cpus_need,
             "mem_requested_mb": mem_req, "mem_needed_mb": mem_need,
             "time_requested_s": time_req, "time_needed_s": time_need,
+            "gpus_requested": gpus_req, "gpus_needed": gpus_need,
             "wasted_core_hours": sum(r["wasted_core_hours"] or 0 for r in runs),
             "recommendations": recs,
             "sbatch": sbatch,
