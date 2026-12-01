@@ -7,6 +7,12 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 ### Added
 - `--check-script JOB.sh`: checks a job script for common mistakes before you submit it, with line numbers: settings sbatch rejects or silently ignores (`#SBATCH` after the first command, `# SBATCH` typos, misspelt options, bad `--time`, two memory options, no `#!`, Windows line breaks), thread counts that do not match `--cpus-per-task`, GPUs that look unused, `srun`/`mpirun` task counts, idle `--ntasks`, missing log folders. Exit code 1 on errors (`--check-script job.sh && sbatch job.sh`). With an export it also checks the job name's past runs (oversized requests, repeated out-of-memory or timeout with the same request). Also `POST /api/check-script` and a **Check script** button on the web page.
 
+- Energy and carbon estimates: per job (`energy_kwh`, `wasted_energy_kwh`), summary totals with CO2e and a petrol-car comparison, and the energy drawn by allocated cores and GPUs that sat idle. Report lines "Estimated energy", "Idle allocations" and "Energy model" (text and HTML), `summary.energy` in JSON, two cards on the web page. A Green Algorithms-style model from each job's allocation (12 W per core, 0.3725 W per GB, 300 W per GPU, idle allocations at 50% power, PUE 1.5, 130 gCO2e/kWh), because Slurm's measured energy is the whole node's, shared with other jobs.
+- Centre settings `watts_per_core`, `watts_per_gb_memory`, `watts_per_gpu`, `pue`, `grid_gco2_per_kwh`, `idle_power_fraction`.
+
+### Changed
+- Slightly faster `merge_steps` and queue-wait summary (offsets the per-job energy work in the 20k-job speed test).
+
 ### Fixed
 - `--split-by-user`: users whose names map to the same file (`a@b` / `a_b`, `Bob` / `bob`, `index` / `index_user`, non-ASCII names) each get their own report (`_2`, `_3`, ...); the overview links and the report count are now right.
 - `--csv` to a folder that does not exist gives a clear error instead of a traceback; `--html` is still written.

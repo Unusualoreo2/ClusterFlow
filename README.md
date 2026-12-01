@@ -84,6 +84,17 @@ python3 clusterflow.py --cpu-hour-cost 0.02 --gpu-hour-cost 1.50 --currency £
 
 The web app has a "Price the waste" box for the same. Wasted CPU time = allocated minus used core-hours; idle GPU time = GPU-hours x (100% - GPU utilisation).
 
+## Energy and carbon
+
+Every report estimates the energy the jobs used and how much of it went on allocated cores and GPUs that sat idle:
+
+```
+Estimated energy:      53.1 kWh (6.90 kg CO2e, like driving 40.6 km in an average petrol car)
+Idle allocations:      19.3 kWh (2.50 kg CO2e) drawn by allocated cores and GPUs that sat idle
+```
+
+It is a model estimate in the style of [Green Algorithms](https://doi.org/10.1002/advs.202100707), from what each job was allocated, not a meter reading: Slurm's `ConsumedEnergy` is the whole node's energy, shared with other users' jobs, so it cannot be charged to one job. Busy cores draw 12 W each and GPUs 300 W; **idle allocated cores and GPUs are counted at half that** (the node stays on and nobody else can use them), and that half is the "idle allocations" figure; memory adds 0.3725 W per GB; everything x PUE 1.5; CO2e at 130 g per kWh (about Great Britain's 2025 grid average). Each factor is a centre setting (`--config`). Jobs without CPU-time or GPU-utilisation figures count their cores as busy and get no idle figure; with no usable figures at all the lines are left out.
+
 ## API
 
 - `GET /` serves the frontend
@@ -121,7 +132,7 @@ Per job, plus per-user and per-partition summaries (sorted by wasted core-hours)
 
 ## Centre settings: `--config`
 
-`--config FILE` reads `key = value` lines: `min_runs` (runs needed for typical-job advice, default 3), `time_min_runs` (runs needed for typical-job `--time` advice, default 5), `memory_margin` (per-job and array `--mem` margin, default 1.25) and `memory_confidence_share` (below this share of jobs with memory figures, memory advice is marked low confidence, default 0.5). The report lists the settings read from the file on a "Centre settings:" line.
+`--config FILE` reads `key = value` lines: `min_runs` (runs needed for typical-job advice, default 3), `time_min_runs` (runs needed for typical-job `--time` advice, default 5), `memory_margin` (per-job and array `--mem` margin, default 1.25) and `memory_confidence_share` (below this share of jobs with memory figures, memory advice is marked low confidence, default 0.5), plus the energy factors `watts_per_core` (12), `watts_per_gb_memory` (0.3725), `watts_per_gpu` (300), `pue` (1.5), `grid_gco2_per_kwh` (130) and `idle_power_fraction` (0.5). The report lists the settings read from the file on a "Centre settings:" line.
 
 ## Queue wait time
 

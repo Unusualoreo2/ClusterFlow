@@ -431,6 +431,39 @@ def _group_table(title, groups, limit=None):
     return lines
 
 
+def qty(v):
+    """Energy, CO2e or distance for the report: fewer decimals for bigger values; '<0.01' for tiny ones."""
+    if v is None:
+        return "-"
+    if v >= 100:
+        return num(v, 0)
+    if v >= 10:
+        return num(v, 1)
+    if 0 < v < 0.005:
+        return "<0.01"
+    return num(v, 2)
+
+
+def energy_lines(energy, gpus=False):
+    """Report lines for the summary's energy estimate (nothing when there are no figures); gpus: any GPU jobs."""
+    if not energy:
+        return []
+    lines = ["Estimated energy:      %s kWh (%s kg CO2e, like driving %s km in an average petrol car)"
+             % (qty(energy["energy_kwh"]), qty(energy["co2_kg"]), qty(energy["car_km"]))]
+    if energy["wasted_energy_kwh"] is not None:
+        share = ("" if energy["wasted_jobs"] == energy["jobs"]
+                 else " (%s of %s jobs had usage figures)" % (num(energy["wasted_jobs"], 0), num(energy["jobs"], 0)))
+        lines.append("Idle allocations:      %s kWh (%s kg CO2e) drawn by allocated %s that sat idle%s"
+                     % (qty(energy["wasted_energy_kwh"]), qty(energy["wasted_co2_kg"]),
+                        "cores and GPUs" if gpus else "cores", share))
+    m = energy["model"]
+    lines.append("Energy model:          estimate from what jobs were allocated, not metered (Green Algorithms "
+                 "method: %g W/core%s, idle at %d%% power, PUE %g, %g gCO2e/kWh)"
+                 % (m["watts_per_core"], ", %g W/GPU" % m["watts_per_gpu"] if gpus else "",
+                    round(100 * m["idle_power_fraction"]), m["pue"], m["grid_gco2_per_kwh"]))
+    return lines
+
+
 def report(result, top):
     """Plain-text report: summary, optional group tables, top jobs by waste."""
     summary = result["summary"]
@@ -470,6 +503,7 @@ def report(result, top):
         if cost["idle_gpu_cost"] is not None:
             lines.append("Cost of idle GPU time:    %s (at %s per GPU-hour)"
                          % (_money(cur, cost["idle_gpu_cost"]), _rate(cur, cost["gpu_rate"])))
+    lines += energy_lines(summary.get("energy"), bool(summary.get("gpu_job_count")))
     if result.get("settings"):
         lines.append("Centre settings:       " + ", ".join("%s=%s" % (k, result["settings"][k])
                                                        for k in sorted(result["settings"])))
@@ -1402,7 +1436,8 @@ def main(argv=None):
     parser.add_argument("--currency", default="£", metavar="SYMBOL", help="currency symbol for costs (default: £)")
     parser.add_argument("--config", metavar="FILE",
                         help="centre settings file (key = value lines): min_runs, time_min_runs, memory_margin, "
-                             "memory_confidence_share")
+                             "memory_confidence_share, "
+                             "watts_per_core, watts_per_gpu, pue, grid_gco2_per_kwh and other energy factors")
     parser.add_argument("--fix-script", metavar="JOB.sh",
                         help="write JOB.clusterflow.sh: a copy of your job script with --cpus-per-task, --mem, --time "
                              "and GPUs (--gpus or --gres=gpu) set from the typical-job advice for its job name "

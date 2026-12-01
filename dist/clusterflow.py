@@ -70,8 +70,27 @@ MEMORY_CONFIDENCE_SHARE = 0.5
 # Centre settings (v0.37): the engine reads SETTINGS; the CLI's --config FILE can override the defaults
 # time_min_runs (v0.39): --time advice waits for more runs than memory/CPU advice; on real Eagle history waiting for 5
 # runs instead of 3 cut would-be timeouts from 2.8% to 1.7% (docs/validation-eagle.md)
+# Energy and carbon (Unreleased): a model estimate in the style of Green Algorithms (Lannelongue, Grealey & Inouye,
+# Adv. Sci. 2021, https://doi.org/10.1002/advs.202100707) from what each job was allocated, because Slurm's measured
+# ConsumedEnergy (acct_gather_energy/ipmi on Kelvin2) is the WHOLE NODE's energy, shared with other users' jobs.
+#   watts_per_core       12 W: Green Algorithms' typical server CPU power per core (TDP / cores)
+#   watts_per_gb_memory  0.3725 W per GB of memory allocated (Green Algorithms)
+#   watts_per_gpu        300 W: A100 PCIe / V100 class board power (an H100 SXM is 700 W: set it for such a cluster)
+#   pue                  1.5: data-centre overhead (cooling, power supply); the Uptime Institute global survey
+#                        average is about 1.56 (2024); Green Algorithms' default is 1.67
+#   grid_gco2_per_kwh    130 gCO2e/kWh: about Great Britain's 2025 average grid carbon intensity (analyses of NESO
+#                        generation data give 128-129 g for 2025, e.g. energydashboard.co.uk "2025 Electricity Review")
+#   idle_power_fraction  0.5: an allocated core or GPU that sits idle still draws power (the node stays on and nobody
+#                        else can use it) but less than a busy one, so it is counted at half its power: a middle value,
+#                        servers idle at very roughly a third to two thirds of their full-load power
+ENERGY_DEFAULTS = {"watts_per_core": 12.0, "watts_per_gb_memory": 0.3725, "watts_per_gpu": 300.0, "pue": 1.5,
+                   "grid_gco2_per_kwh": 130.0, "idle_power_fraction": 0.5}
+# Report comparison only: about 0.17 kg CO2e per km for an average petrol car (UK government DESNZ greenhouse gas
+# conversion factors 2025 give 0.163-0.181 kg/km depending on the car category)
+CAR_KG_CO2E_PER_KM = 0.17
 DEFAULT_SETTINGS = {"min_runs": 3, "time_min_runs": 5, "memory_margin": 1.25,
                     "memory_confidence_share": MEMORY_CONFIDENCE_SHARE}
+DEFAULT_SETTINGS.update(ENERGY_DEFAULTS)
 INT_SETTINGS = ("min_runs", "time_min_runs")
 SETTINGS = dict(DEFAULT_SETTINGS)
 # --mem advice never goes below this (v0.39, Kelvin2 GPU test): a job that peaked at 6M was told --mem=8M, which
@@ -103,7 +122,8 @@ def load_settings(text):
         if not isfinite(v):  # 'inf', 'nan' and '1e400' parse as floats but break the advice maths
             raise ValueError("line %d: '%s' needs a finite number" % (n, key))
         if ((key in INT_SETTINGS and v < 1) or (key == "memory_margin" and v < 1)
-                or (key == "memory_confidence_share" and not 0 <= v <= 1)):
+                or (key in ("memory_confidence_share", "idle_power_fraction") and not 0 <= v <= 1)
+                or (key == "pue" and v < 1) or (key in ENERGY_DEFAULTS and not 0 <= v < _INF)):
             raise ValueError("line %d: '%s' is out of range" % (n, key))
         out[key] = v
     return out
@@ -506,7 +526,9 @@ def merge_steps(rows):
                 utils.append(util)
             rss_text = row.get("MaxRSS")
             if rss_text:
-                rss_mb = parse_mem_mb(rss_text)
+                rss_mb = _MEM_CACHE.get(rss_text, _MISS) if type(rss_text) is str else _MISS  # parse_mem_mb's cache
+                if rss_mb is _MISS:
+                    rss_mb = parse_mem_mb(rss_text)
                 tot = row.get("TRESUsageInTot")
                 # one task per step (the usual case): Tot and Ave are the same text, nothing to estimate
                 node_mb = (_node_mem_estimate(row, rss_mb)
@@ -821,6 +843,8 @@ def summarize_wait_by_limit(results):
             if type(limit) is float and limit == limit:
                 band_of[limit] = add  # time limits repeat: find each one's band once
         add(wait_s)
+    for label in waits:
+        waits[label].sort()  # sorted once here: percentile's own sort of a sorted list is then cheap
     return [{"label": label, "jobs": len(waits[label]), "median_wait_s": float(percentile(waits[label], 50)), "p90_wait_s": float(percentile(waits[label], 90))}
             for label, _ in WAIT_BANDS if waits[label]]
 
@@ -876,13 +900,41 @@ def _cpu_count(text):
     return _remember(_CPU_COUNT_CACHE, text, value) if type(text) is str else value
 
 
-def analyze_job(job):
+def _job_energy(elapsed_s, alloc_cpus, alloc_gpus, req_mem_mb, nodes, wasted_core_hours, gpu_util, system_ended,
+                energy):
+    """(energy kWh, wasted energy kWh) of one job; energy = _energy_constants().
+    A model estimate from the allocation (see ENERGY_DEFAULTS): busy cores and GPUs draw their full power, idle
+    allocated ones idle_power_fraction of it, memory per GB allocated; all x PUE. The waste is what the idle
+    allocated cores and GPUs drew; None when neither CPU nor GPU usage was measured. (analyze_job works out
+    CPU-only jobs inline with the same formula.)"""
+    core_k, gpu_k, mem_k, frac = energy[:4]
+    # everything allocated at full power first (kW, then x hours)
+    kw = alloc_cpus * core_k
+    if req_mem_mb:
+        kw += req_mem_mb * nodes * mem_k
+    # idle allocation at full power (wasted_core_hours is never more than the allocated core-hours)
+    idle_kwh = wasted_core_hours * core_k if wasted_core_hours is not None else None
+    if alloc_gpus:
+        kw += alloc_gpus * gpu_k
+        if gpu_util is not None:
+            idle_kwh = (idle_kwh or 0.0) + (0.0 if system_ended else
+                                            alloc_gpus * elapsed_s / 3600 * (1 - min(gpu_util, 100) / 100) * gpu_k)
+    energy_kwh = kw * elapsed_s / 3600
+    if idle_kwh is None:
+        return energy_kwh, None
+    wasted_kwh = idle_kwh * frac
+    energy_kwh -= idle_kwh - wasted_kwh    # idle cores and GPUs draw only frac of their power
+    return energy_kwh, wasted_kwh
+
+
+def analyze_job(job, energy=None):
     """
     Analyze a single job and generate metrics and recommendations.
     
     Args:
         job: Dictionary with job data
-        
+        energy: _energy_constants(), worked out once per analysis (read from SETTINGS when not given)
+
     Returns:
         dict: Analysis results with metrics and recommendations
     """
@@ -892,10 +944,11 @@ def analyze_job(job):
     name = get("JobName", "")
     state = get("State", "")
     alloc_tres_text = get("AllocTRES")
-    req_tres_text = get("ReqTRES")
     # (empty TRES texts skip the calls: parse_tres gives {} and count_gpus 0 for them; _NO_TRES is only read)
     tres = parse_tres(alloc_tres_text) if alloc_tres_text else _NO_TRES
+    req_tres_text = None
     if not tres:
+        req_tres_text = get("ReqTRES")
         tres = parse_tres(req_tres_text) if req_tres_text else _NO_TRES
     alloc_cpus_str = get("AllocCPUS") or get("NCPUS") or tres.get("cpu", "")
     req_mem_str = get("ReqMem") or tres.get("mem", "") or get("AllocMem", "")
@@ -997,7 +1050,9 @@ def analyze_job(job):
     else:
         exit_code = None
     if submit_str and start_str and submit_str != "Unknown" and start_str != "None":
-        diff = _gap_s(submit_str, start_str)
+        diff = _GAP_CACHE.get((submit_str, start_str), _MISS) if type(submit_str) is str else _MISS  # _gap_s's cache
+        if diff is _MISS:
+            diff = _gap_s(submit_str, start_str)
         # Only calculate wait time if start is after or equal to submit
         if diff is not None and diff >= 0:
             wait_s = diff
@@ -1057,7 +1112,7 @@ def analyze_job(job):
     
     # Above 100% on a job that finished: Slurm enforces the limit, so the figure is almost always shared
     # memory counted once per process (fork, MPI). Asking for more would be the wrong advice.
-    if job.get("_mem_estimated") and memory_efficiency is not None and memory_efficiency > 90:
+    if get("_mem_estimated") and memory_efficiency is not None and memory_efficiency > 90:
         recommendations.append(f"Memory per node is estimated at up to {memory_efficiency:.1f}% of the request "
                                "(largest task x tasks per node, an upper bound): keep --mem as it is.")
     elif completed and memory_efficiency is not None and memory_efficiency > 100:
@@ -1091,6 +1146,30 @@ def analyze_job(job):
         if wasted_core_hours is not None:
             wasted_core_hours = 0.0
 
+    attempts = get("_attempts")  # an int from merge_steps (int() is skipped for it below)
+    # = _day_of(start) or _day_of(submit), reading _day_of's cache first
+    start_date = _DATE_CACHE.get(start_str, _MISS) if type(start_str) is str else _MISS
+    if start_date is _MISS:
+        start_date = _day_of(start_str)
+    if not start_date:
+        start_date = _day_of(submit_str)
+
+    # Energy (see _job_energy; the usual CPU-only job is worked out inline, as this runs for every job)
+    if elapsed_s is None or not (alloc_cpus or alloc_gpus):
+        energy_kwh = wasted_energy_kwh = None
+    elif alloc_gpus:
+        energy_kwh, wasted_energy_kwh = _job_energy(elapsed_s, alloc_cpus, alloc_gpus, req_mem_mb, nodes,
+                                                    wasted_core_hours, gpu_util, system_ended,
+                                                    energy or _energy_constants())
+    else:
+        k = energy or _energy_constants()
+        energy_kwh = (alloc_cpus * k[5] + req_mem_mb * nodes * k[6] if req_mem_mb else alloc_cpus * k[5]) * elapsed_s
+        if wasted_core_hours is None:
+            wasted_energy_kwh = None
+        else:
+            wasted_energy_kwh = wasted_core_hours * k[8]
+            energy_kwh -= wasted_core_hours * k[7]
+
     return {
         "job_id": job_id,
         "name": name,
@@ -1112,10 +1191,12 @@ def analyze_job(job):
         "alloc_gpus": alloc_gpus,
         "gpu_hours": alloc_gpus * elapsed_s / 3600 if alloc_gpus and elapsed_s is not None else None,
         "gpu_utilization": gpu_util,
-        "start_date": _day_of(get("Start")) or _day_of(get("Submit")),  # = _start_date(job), inlined
+        "energy_kwh": energy_kwh,
+        "wasted_energy_kwh": wasted_energy_kwh,
+        "start_date": start_date,  # = _start_date(job), inlined
         "recommendations": recommendations,
         "system_ended": system_ended,
-        "attempts": int(get("_attempts") or 1),
+        "attempts": attempts if type(attempts) is int else int(attempts or 1),
         "user": get("User", "") or "",
         "partition": get("Partition", "") or ""
     }
@@ -1480,6 +1561,47 @@ def analyze_by_user(text):
             gc.enable()
 
 
+def _energy_constants():
+    """The energy settings as analyze_job uses them: (kWh per core-hour, per GPU-hour, per MB-hour of memory, all
+    x PUE; idle power fraction; kg CO2e per kWh; then, worked out once for the inline CPU-only case: kWh per
+    core-second and per MB-second; kWh per idle core-hour not drawn (1 - fraction) and drawn (fraction))."""
+    s = SETTINGS
+    pue = s["pue"] / 1000.0
+    core_k = s["watts_per_core"] * pue
+    mem_k = s["watts_per_gb_memory"] / 1024.0 * pue
+    frac = s["idle_power_fraction"]
+    return (core_k, s["watts_per_gpu"] * pue, mem_k, frac, s["grid_gco2_per_kwh"] / 1000.0,
+            core_k / 3600, mem_k / 3600, core_k * (1 - frac), core_k * frac)
+
+
+_ENERGY_FIELD = itemgetter("energy_kwh")
+_WASTED_ENERGY_FIELD = itemgetter("wasted_energy_kwh")
+
+
+def _energy_summary(results, kg_per_kwh):
+    """Summary "energy" dict, or None when no job had the figures (unknown, not zero). The wasted figures cover only
+    the `wasted_jobs` jobs whose CPU or GPU usage was measured, and are None when there were none."""
+    energies = [e for e in map(_ENERGY_FIELD, results) if e is not None]
+    if not energies:
+        return None
+    wasted = [e for e in map(_WASTED_ENERGY_FIELD, results) if e is not None]
+    car = CAR_KG_CO2E_PER_KM
+    kwh = sum(energies)
+    wasted_kwh = sum(wasted) if wasted else None
+    return {
+        "energy_kwh": kwh,
+        "co2_kg": kwh * kg_per_kwh,
+        "car_km": kwh * kg_per_kwh / car,
+        "jobs": len(energies),
+        "wasted_energy_kwh": wasted_kwh,
+        "wasted_co2_kg": wasted_kwh * kg_per_kwh if wasted else None,
+        "wasted_car_km": wasted_kwh * kg_per_kwh / car if wasted else None,
+        "wasted_jobs": len(wasted),
+        "model": dict((k, SETTINGS[k]) for k in sorted(ENERGY_DEFAULTS)),
+        "car_kg_co2e_per_km": car,
+    }
+
+
 def _pause_gc():
     """Pause the cyclic garbage collector; returns whether it was running (v0.39 speed). Analysis builds hundreds
     of thousands of dicts and lists but no reference cycles, so collections during it only cost time (~10% on 20k
@@ -1502,7 +1624,8 @@ def _summarise(rows, jobs):
             filtered_jobs.append(job)
     
     # Analyze jobs
-    analyzed_jobs = [analyze_job(job) for job in filtered_jobs]
+    energy_k = _energy_constants()
+    analyzed_jobs = [analyze_job(job, energy_k) for job in filtered_jobs]
     
     # Calculate summary statistics (one pass over the jobs; v0.39 speed)
     job_count = len(analyzed_jobs)
@@ -1549,14 +1672,14 @@ def _summarise(rows, jobs):
         total_wasted_core_hours = None  # unknown (e.g. no CPU data), not zero
 
     # flags analyze_job and merge_steps left on the jobs, for the warnings
+    # (they are only ever set to True; "in" tests are cheaper than three .get calls per job)
     artefact_count = not_recorded_count = mem_estimated_count = 0
     for job in filtered_jobs:
-        get = job.get
-        if get("_cpu_artefact"):
+        if "_cpu_artefact" in job:
             artefact_count += 1
-        if get("_cpu_not_recorded"):
+        if "_cpu_not_recorded" in job:
             not_recorded_count += 1
-        if get("_mem_estimated"):
+        if "_mem_estimated" in job:
             mem_estimated_count += 1
 
     if cpu_efficiencies:
@@ -1626,6 +1749,7 @@ def _summarise(rows, jobs):
             "total_gpu_hours": total_gpu_hours,
             "avg_gpu_utilization": avg_gpu_utilization,
             "idle_gpu_hours": idle_gpu_hours,
+            "energy": _energy_summary(analyzed_jobs, energy_k[4]),
             "trend": summarize_trend(analyzed_jobs, group_stats),
             "wait_by_limit": summarize_wait_by_limit(analyzed_jobs),
             "profiles": summarize_profiles(analyzed_jobs),
@@ -2150,6 +2274,39 @@ def _group_table(title, groups, limit=None):
     return lines
 
 
+def qty(v):
+    """Energy, CO2e or distance for the report: fewer decimals for bigger values; '<0.01' for tiny ones."""
+    if v is None:
+        return "-"
+    if v >= 100:
+        return num(v, 0)
+    if v >= 10:
+        return num(v, 1)
+    if 0 < v < 0.005:
+        return "<0.01"
+    return num(v, 2)
+
+
+def energy_lines(energy, gpus=False):
+    """Report lines for the summary's energy estimate (nothing when there are no figures); gpus: any GPU jobs."""
+    if not energy:
+        return []
+    lines = ["Estimated energy:      %s kWh (%s kg CO2e, like driving %s km in an average petrol car)"
+             % (qty(energy["energy_kwh"]), qty(energy["co2_kg"]), qty(energy["car_km"]))]
+    if energy["wasted_energy_kwh"] is not None:
+        share = ("" if energy["wasted_jobs"] == energy["jobs"]
+                 else " (%s of %s jobs had usage figures)" % (num(energy["wasted_jobs"], 0), num(energy["jobs"], 0)))
+        lines.append("Idle allocations:      %s kWh (%s kg CO2e) drawn by allocated %s that sat idle%s"
+                     % (qty(energy["wasted_energy_kwh"]), qty(energy["wasted_co2_kg"]),
+                        "cores and GPUs" if gpus else "cores", share))
+    m = energy["model"]
+    lines.append("Energy model:          estimate from what jobs were allocated, not metered (Green Algorithms "
+                 "method: %g W/core%s, idle at %d%% power, PUE %g, %g gCO2e/kWh)"
+                 % (m["watts_per_core"], ", %g W/GPU" % m["watts_per_gpu"] if gpus else "",
+                    round(100 * m["idle_power_fraction"]), m["pue"], m["grid_gco2_per_kwh"]))
+    return lines
+
+
 def report(result, top):
     """Plain-text report: summary, optional group tables, top jobs by waste."""
     summary = result["summary"]
@@ -2189,6 +2346,7 @@ def report(result, top):
         if cost["idle_gpu_cost"] is not None:
             lines.append("Cost of idle GPU time:    %s (at %s per GPU-hour)"
                          % (_money(cur, cost["idle_gpu_cost"]), _rate(cur, cost["gpu_rate"])))
+    lines += energy_lines(summary.get("energy"), bool(summary.get("gpu_job_count")))
     if result.get("settings"):
         lines.append("Centre settings:       " + ", ".join("%s=%s" % (k, result["settings"][k])
                                                        for k in sorted(result["settings"])))
@@ -3121,7 +3279,8 @@ def main(argv=None):
     parser.add_argument("--currency", default="£", metavar="SYMBOL", help="currency symbol for costs (default: £)")
     parser.add_argument("--config", metavar="FILE",
                         help="centre settings file (key = value lines): min_runs, time_min_runs, memory_margin, "
-                             "memory_confidence_share")
+                             "memory_confidence_share, "
+                             "watts_per_core, watts_per_gpu, pue, grid_gco2_per_kwh and other energy factors")
     parser.add_argument("--fix-script", metavar="JOB.sh",
                         help="write JOB.clusterflow.sh: a copy of your job script with --cpus-per-task, --mem, --time "
                              "and GPUs (--gpus or --gres=gpu) set from the typical-job advice for its job name "

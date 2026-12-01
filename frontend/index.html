@@ -401,6 +401,14 @@
                 <div class="card-value" id="gpuValue">–</div>
                 <div class="card-label" id="gpuLabel">GPU-hours</div>
             </div>
+            <div class="card" id="energyCard" style="display:none" title="Estimate from what jobs were allocated (Green Algorithms method), not metered">
+                <div class="card-value" id="energyValue">–</div>
+                <div class="card-label" id="energyLabel">Estimated energy</div>
+            </div>
+            <div class="card" id="idleEnergyCard" style="display:none" title="Energy drawn by allocated cores and GPUs that sat idle (counted at a fraction of their power)">
+                <div class="card-value" id="idleEnergyValue">–</div>
+                <div class="card-label" id="idleEnergyLabel">Idle allocations</div>
+            </div>
         </div>
 
         <div id="costBox" class="cost-box">
@@ -633,6 +641,38 @@
         }
 
         // Seconds -> '<1m', '30m', '1h 05m', '1d 02h' (same as the CLI)
+        // Energy, CO2e or distance: fewer decimals for bigger values (same rule as the text report)
+        function fmtQty(v) {
+            if (typeof v !== 'number' || !isFinite(v)) return '–';
+            if (v >= 100) return Math.round(v).toLocaleString('en-GB');
+            if (v >= 10) return v.toFixed(1);
+            if (v > 0 && v < 0.005) return '<0.01';
+            return v.toFixed(2);
+        }
+
+        function renderEnergy(energy) {
+            const card = document.getElementById('energyCard');
+            const idleCard = document.getElementById('idleEnergyCard');
+            if (!energy || typeof energy.energy_kwh !== 'number') {
+                card.style.display = 'none';
+                idleCard.style.display = 'none';
+                return;
+            }
+            card.style.display = '';
+            document.getElementById('energyValue').textContent = fmtQty(energy.energy_kwh) + ' kWh';
+            document.getElementById('energyLabel').textContent = 'Estimated energy (' + fmtQty(energy.co2_kg)
+                + ' kg CO2e, like ' + fmtQty(energy.car_km) + ' km in a petrol car)';
+            if (typeof energy.wasted_energy_kwh === 'number') {
+                idleCard.style.display = '';
+                document.getElementById('idleEnergyValue').textContent = fmtQty(energy.wasted_energy_kwh) + ' kWh';
+                document.getElementById('idleEnergyLabel').textContent = 'Idle allocations (' + fmtQty(energy.wasted_co2_kg)
+                    + ' kg CO2e' + (energy.wasted_jobs === energy.jobs ? '' : ', ' + energy.wasted_jobs + ' of '
+                    + energy.jobs + ' jobs with usage figures') + ')';
+            } else {
+                idleCard.style.display = 'none';
+            }
+        }
+
         function fmtWait(s) {
             if (s === null || s === undefined) return '–';
             s = Math.floor(s);
@@ -855,6 +895,9 @@
             const gpuUtil = data.summary.avg_gpu_utilization;
             document.getElementById('gpuLabel').textContent = 'GPU-hours (' + gpuJobs + ' GPU job' + (gpuJobs === 1 ? '' : 's')
                 + (gpuUtil === null || gpuUtil === undefined ? '' : ', avg ' + Math.round(gpuUtil) + '% busy') + ')';
+
+            // Energy cards (model estimate; hidden, not zero, when there are no figures). textContent only.
+            renderEnergy(data.summary.energy);
 
             // Per-user / per-partition tables
             groupsSection.textContent = '';

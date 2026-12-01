@@ -37,8 +37,11 @@ def row(jid, rss="1000M"):
 
 
 def test_defaults():
+    # energy factors added with the energy and carbon estimate (Unreleased; spec tests/test_energy.py)
     assert analysis.DEFAULT_SETTINGS == {"min_runs": 3, "time_min_runs": 5, "memory_margin": 1.25,
-                                         "memory_confidence_share": 0.5}
+                                         "memory_confidence_share": 0.5, "watts_per_core": 12.0,
+                                         "watts_per_gb_memory": 0.3725, "watts_per_gpu": 300.0, "pue": 1.5,
+                                         "grid_gco2_per_kwh": 130.0, "idle_power_fraction": 0.5}
     assert analysis.SETTINGS == analysis.DEFAULT_SETTINGS
 
 
@@ -59,8 +62,8 @@ def test_bad_settings(text):
 def test_apply_resets_first():
     analysis.apply_settings({"min_runs": 5})
     analysis.apply_settings({"memory_margin": 2.0})
-    assert analysis.SETTINGS == {"min_runs": 3, "time_min_runs": 5, "memory_margin": 2.0,
-                                 "memory_confidence_share": 0.5}
+    assert analysis.SETTINGS == dict(analysis.DEFAULT_SETTINGS, memory_margin=2.0)
+    assert analysis.SETTINGS["min_runs"] == 3
 
 
 def test_min_runs_used_by_profiles():
