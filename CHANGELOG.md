@@ -1,0 +1,182 @@
+# Changelog
+
+All notable changes to ClusterFlow. Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.39] - 2026-12-01
+
+### Changed
+- Typical-job memory advice is now the largest earlier peak + 50% (was the 95th percentile + 20%). On real job history this ran out of memory less often for the same saving.
+- Typical-job `--time` advice now waits until a job has finished at least 5 times (new centre setting `time_min_runs`; CPU and memory advice still start at 3 runs).
+
+### Added
+- Typical-job GPU advice: `--gpus=N` when most of the requested GPUs sat idle across runs.
+- `--fix-script` also rewrites `--gpus` / `-G`, or the GPU count in `--gres=gpu[:type]:N` (keeping the type).
+
+### Fixed
+- `--time` advice equal to the current limit is no longer given.
+- `--mem` advice is never below 1024M (a tiny peak used to give advice such as `--mem=8M`).
+
+## [0.38] - 2026-11-30
+
+### Added
+- `--fix-script JOB.sh`: writes a right-sized copy of a job script from its past runs (also in the web app).
+- `--live` and `--live-after MIN`: checks jobs running now and flags stuck or idle ones while they can still be cancelled.
+- MPI and multi-node jobs: CPU time Slurm loses on MPI steps is recovered, memory is compared per node, and memory is never cut when it can only be estimated.
+- Export command now ends with `TRESUsageInTot`.
+
+### Fixed
+- A user with no jobs in the time range was told columns were missing; now told to widen the range.
+- Finished jobs reported above 100% memory (shared memory counted twice) now get a note instead of "request more".
+- Timed-out jobs whose CPU time Slurm lost are no longer shown as 0% CPU and fully wasted.
+
+## [0.37] - 2026-11-27
+### Added
+- `--config FILE` for centre settings: `min_runs`, `memory_margin`, `memory_confidence_share`. The report lists them.
+
+## [0.36] - 2026-11-27
+### Added
+- Job outcomes (completed, failed, cancelled, out of memory, timed out, ended by system) and the most common exit codes of failed jobs. Export command now includes `ExitCode`.
+
+## [0.35] - 2026-11-27
+### Changed
+- Typical-job advice uses only runs that recorded the figure, and says how many runs it is based on.
+
+## [0.34] - 2026-11-27
+### Added
+- "Usable figures" line: share of jobs with CPU, memory and time figures. Memory advice is marked low confidence when most jobs lack memory figures.
+
+## [0.33] - 2026-11-27
+### Changed
+- Queue wait is counted from `Eligible` when available, so holds and dependencies are left out. Export command now includes `Eligible`.
+
+## [0.32] - 2026-11-27
+### Fixed
+- Requeued jobs: only the last attempt counts, so an earlier attempt's memory or out-of-memory state no longer leaks into the verdict.
+
+## [0.31] - 2026-11-27
+### Fixed
+- Jobs ended by the system (`PREEMPTED`, `NODE_FAIL`, `BOOT_FAIL`) no longer count as the user's waste or get advice.
+
+## [0.30] - 2026-11-27
+### Added
+- The web app's "Download CSV" includes the same raw figures as `--csv`.
+
+## [0.29] - 2026-11-26
+### Added
+- `--csv` includes the raw figures behind each verdict.
+### Security
+- CSV cells starting `=`, `+`, `-` or `@` are escaped so they cannot run as spreadsheet formulas.
+
+## [0.28] - 2026-11-26
+### Added
+- `--split-by-user` also writes an `index.html` listing all users by waste.
+### Fixed
+- `--version` reported 0.19.
+
+## [0.27] - 2026-11-26
+### Added
+- "What to fix first" shows core-hours wasted, GB-hours of memory unused and GPU-hours idle.
+
+## [0.26] - 2026-11-26
+### Added
+- Flags single-core jobs that mostly waited (CPU busy under 25% for 10 minutes or more).
+
+## [0.25] - 2026-11-26
+### Changed
+- Faster on large exports.
+
+## [0.24] - 2026-11-25
+### Fixed
+- Advice never lowers memory or time for a job array or repeated job that already ran out of it. Out-of-memory advice uses the larger of the request and the peak.
+
+## [0.23] - 2026-11-25
+### Added
+- Queue wait by time limit shows the time by which 90% of jobs had started.
+
+## [0.22] - 2026-11-25
+### Added
+- Queue wait grouped by time-limit band.
+
+## [0.21] - 2026-11-25
+### Added
+- Per-user reports show the cluster average.
+
+## [0.20] - 2026-11-25
+### Changed
+- Docker image runs as a non-root user and is tested.
+
+## [0.19] - 2026-11-25
+### Added
+- `--version`, clearer `--help`, "Download report (HTML)" in the web app, HTML report readable in dark mode.
+
+## [0.18] - 2026-11-25
+### Added
+- `--compare BEFORE`: shows what improved since an earlier export. Try-it-yourself guide with sample files.
+
+## [0.17] - 2026-11-25
+### Added
+- `--split-by-user DIR`: one HTML report per user.
+
+## [0.16] - 2026-11-25
+### Added
+- Paste-ready `#SBATCH` lines for typical jobs. Tested on real Python 3.6.8 and 3.8.10.
+
+## [0.15] - 2026-11-25
+### Added
+- `--html PATH`: one self-contained report to open, print or email.
+
+## [0.14] - 2026-11-25
+### Added
+- `--demo`: a report on built-in made-up data.
+### Fixed
+- `--anonymise` leaked names in typical-job advice.
+
+## [0.13] - 2026-11-25
+### Changed
+- Impossible CPU efficiency (a Slurm accounting artefact on very short jobs) is ignored with a note. Project renamed from HPCFlow to ClusterFlow.
+
+## [0.12] - 2026-11-25
+### Added
+- Published job dataset format; "What to fix first"; typical-job advice for jobs run several times. Tested on 2.37 million real jobs.
+
+## [0.11] - 2026-11-25
+### Added
+- Cost of waste at your centre's rates (`--cpu-hour-cost`, `--gpu-hour-cost`, `--currency`).
+
+## [0.10] - 2026-11-25
+### Added
+- Trend by day or week.
+
+## [0.9] - 2026-11-25
+### Added
+- GPU jobs: GPU-hours, utilisation and idle-GPU advice.
+
+## [0.8] - 2026-11-25
+### Fixed
+- Real `sacct` exports: tab-separated files, any-case headers and missing columns (shown as notes) are accepted.
+
+## [0.7] - 2026-11-25
+### Added
+- Job-array summary. Faster on 100,000+ jobs.
+
+## [0.6] - 2026-11-25
+### Added
+- `--anonymise` and the Kelvin2 pilot kit.
+
+## [0.5] - 2026-11-25
+### Added
+- Queue wait; single-file cluster build (`dist/clusterflow.py`).
+### Fixed
+- One bad value no longer rejects a whole file.
+
+## [0.4] - 2026-11-25
+### Added
+- Command-line tool for cluster login nodes.
+
+## [0.3] - 2026-11-25
+### Added
+- Per-user and per-partition summaries; handles real-world `sacct` quirks.
+
+## [0.2] - 2026-11-25
+### Added
+- First working version: CPU, memory and time efficiency per job with advice, a web API and a web page.

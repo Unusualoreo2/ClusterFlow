@@ -1,7 +1,7 @@
 # ClusterFlow: guide for an AI assistant working on this code
 
 Read this before changing anything. It is short on purpose: open other files only when your task needs them.
-Version at time of writing: v0.29 (see `VERSION` in `backend/clusterflow_cli.py`).
+Version at time of writing: v0.39 (see `VERSION` in `backend/clusterflow_cli.py`).
 
 ## 1. What ClusterFlow does
 
@@ -40,7 +40,7 @@ It runs in two ways:
 | `backend/main.py` | FastAPI web app (wraps the engine). |
 | `frontend/index.html` | The single web page (vanilla JavaScript). |
 | `dist/clusterflow.py` | **Generated** single-file build (engine + CLI). Never edit by hand: run `scripts/build_bundle.py`. |
-| `tests/` | ~790 pytest tests: the spec. |
+| `tests/` | ~945 pytest tests: the spec. |
 | `docs/HANDOFF.md` | Current state, history, what is waiting. `docs/architecture.md`: rules in more detail. |
 | `pilot/` | Six Slurm test jobs with known verdicts and `check_pilot.py` (for a first real-cluster run). |
 | `tools/qwen/` | Task runner for the local model. `tools/safe-commit.sh`: commit only if every test passes. |
@@ -66,13 +66,15 @@ Jobs that are RUNNING, PENDING, REQUEUED, SUSPENDED or RESIZING are skipped and 
 
 ## 5. The result (main keys)
 
-Per job (`result["jobs"][i]`): `job_id, name, state, user, partition, elapsed_s, timelimit_s, alloc_cpus,
-cpu_efficiency, memory_efficiency, time_used, wasted_core_hours, wait_s, max_rss_mb, req_mem_mb, alloc_gpus,
-gpu_hours, gpu_utilization, array_id, start_date, recommendations` (a list of sentences).
+Per job (`result["jobs"][i]`): `job_id, name, state, exit_code, user, partition, nodes, elapsed_s, timelimit_s,
+alloc_cpus, cpu_efficiency, memory_efficiency, time_used, wasted_core_hours, wait_s, wait_from, max_rss_mb,
+req_mem_mb, alloc_gpus, gpu_hours, gpu_utilization, array_id, start_date, attempts, system_ended,
+recommendations` (a list of sentences).
 
 `result["summary"]`: `job_count, avg_cpu_efficiency, avg_memory_efficiency, total_wasted_core_hours, avg_wait_s,
-max_wait_s, gpu_job_count, total_gpu_hours, avg_gpu_utilization, idle_gpu_hours, trend, wait_by_limit, profiles,
-arrays, by_user, by_partition`.
+max_wait_s, wait_from, gpu_job_count, total_gpu_hours, avg_gpu_utilization, idle_gpu_hours, trend, wait_by_limit,
+profiles, arrays, by_user, by_partition, data_quality, outcomes, top_exit_codes, system_ended_count,
+requeued_count`.
 
 Optional keys added by the CLI: `cost`, `comparison`, `cluster` (per-user reports). The web API adds `fix_first`.
 
@@ -84,20 +86,23 @@ Metrics per job:
 - Memory efficiency % = MaxRSS / ReqMem x 100 (ReqMem ending `c` = per CPU, `n` = per node).
 - Time used % = Elapsed / Timelimit x 100.
 - Wasted core-hours = (Elapsed x AllocCPUS - TotalCPU) / 3600 (never below 0).
-- Queue wait = Start - Submit.
+- Queue wait = Start - Eligible (when valid), else Start - Submit.
 
 Advice per job (CPU, memory and time advice only for COMPLETED jobs):
 - CPU efficiency < 50% and AllocCPUS > 1: `--cpus-per-task = ceil(AllocCPUS x eff x 1.2)`.
 - Single core, CPU busy < 25%, ran >= 10 min: "the job mostly waited (file input/output, network or sleep)".
-- Memory efficiency < 50% (and it saves >= 1 GB): `--mem = ceil(MaxRSS x 1.25)` MB.
-- Memory efficiency > 90%: warn it is close to the limit.
-- Time used < 25%: `--time = Elapsed x 1.5`, rounded up to 15 minutes.
+- Memory efficiency < 50% (and it saves >= 1 GB): `--mem = ceil(MaxRSS x memory_margin)` MB (default 1.25).
+  All `--mem` advice (per job, array, typical job) is at least 1024M (`MIN_MEM_ADVICE_MB`).
+- Memory efficiency > 90%: warn it is close to the limit (over 100% on a finished job: accounting note instead).
+- Time used < 25%: `--time = Elapsed x 1.5`, rounded up to 15 minutes (only if strictly shorter than the limit).
 - OUT_OF_MEMORY: `--mem = ceil(max(MaxRSS, request) x 1.5)`. TIMEOUT: more time or checkpointing.
 - GPUs: under 50% busy on several GPUs, suggest fewer; under 30% on one, ask if it really uses the GPU.
+- PREEMPTED / NODE_FAIL / BOOT_FAIL: no waste counted, no advice. Requeued jobs: last attempt only.
 
 Summaries:
 - **Typical jobs** (`profiles`): same user + job name with >= 3 COMPLETED runs; sized from near-worst runs
-  (p90 busy cores x 1.2, largest peak memory x 1.5, p95 run time x 1.5; time advice only from 5 runs, setting `time_min_runs`). Each gets paste-ready `#SBATCH` lines.
+  (p90 busy cores x 1.2, largest peak memory x 1.5, p95 run time x 1.5; time advice only from 5 runs, setting `time_min_runs`;
+  GPU jobs: p90 busy GPUs x 1.2, `--gpus` only when fewer than requested). Each gets paste-ready `#SBATCH` lines.
   If any run of that job ran out of memory (or time), no lower memory (or time) is suggested.
 - **Job arrays**: tasks grouped by array ID. If any task ran out of memory, never suggest lowering memory.
 - **Queue wait by time limit** (`wait_by_limit`): bands up to 1 h / 1-4 h / 4-12 h / 12-24 h / over 24 h, with
@@ -110,17 +115,22 @@ Summaries:
 
 `clusterflow [FILE | -] [--days N] [--all-users] [--top N] [--json] [--csv PATH] [--html PATH]
 [--split-by-user DIR] [--compare BEFORE] [--anonymise] [--cpu-hour-cost RATE] [--gpu-hour-cost RATE]
-[--currency SYMBOL] [--demo] [--version]`
+[--currency SYMBOL] [--config FILE] [--fix-script JOB.sh] [--live] [--live-after MIN] [--demo] [--version]`
 
 - No FILE: runs `sacct` for the last 7 days. `--demo`: built-in made-up sample (cannot be combined with a file).
 - `--split-by-user DIR`: one HTML report per user plus `index.html` (cannot be combined with `--anonymise`).
 - `--compare BEFORE`: adds a "Change since before" section.
+- `--config FILE`: centre settings (`min_runs`, `time_min_runs`, `memory_margin`, `memory_confidence_share`).
+- `--fix-script JOB.sh`: writes `JOB.clusterflow.sh` with the typical-job advice (`--cpus-per-task`, `--mem`, `--time`,
+  `--gpus` or the count in `--gres=gpu:...`); the original is not changed.
+- `--live [--live-after MIN]`: running jobs (squeue + sacct + sstat); flags stuck or idle jobs.
 - Errors go to stderr as `clusterflow: ...` with exit code 2, never a Python traceback.
 
 ## 8. Web API
 
 `GET /` page, `GET /api/health`, `GET /api/example` (the demo sample), `POST /api/analyze` (file upload),
-`POST /api/analyze-text` (`{"text": ...}`), `POST /api/report-html` (returns the HTML report). Limit 10 MB.
+`POST /api/analyze-text` (`{"text": ...}`), `POST /api/report-html` (returns the HTML report),
+`POST /api/fix-script` (right-sized job script). Limit 10 MB.
 
 ## 9. How to work on a task
 
