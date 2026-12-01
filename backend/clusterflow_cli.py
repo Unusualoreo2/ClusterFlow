@@ -225,7 +225,7 @@ def num(v, decimals=1):
     return "-" if v is None else "{:,.{}f}".format(v, decimals)
 
 
-VERSION = "0.38"
+VERSION = "0.39"
 
 FIX_CATEGORIES = [
     ("request fewer CPUs", lambda r: "--cpus-per-task=" in r),
@@ -752,7 +752,8 @@ def main(argv=None):
                          help="your centre's price per GPU-hour, to show what idle GPU time costs")
     parser.add_argument("--currency", default="£", metavar="SYMBOL", help="currency symbol for costs (default: £)")
     parser.add_argument("--config", metavar="FILE",
-                        help="centre settings file (key = value lines): min_runs, memory_margin, memory_confidence_share")
+                        help="centre settings file (key = value lines): min_runs, time_min_runs, memory_margin, "
+                             "memory_confidence_share")
     parser.add_argument("--fix-script", metavar="JOB.sh",
                         help="write JOB.clusterflow.sh: a copy of your job script with --cpus-per-task, --mem and "
                              "--time set from the typical-job advice for its job name (the original is not changed)")

@@ -59,7 +59,7 @@ Enter your centre's price per core-hour (and per GPU-hour) in the "Price the was
 
 ## Typical jobs
 
-When you run the same job (same job name) at least three times, ClusterFlow also sizes it from all those runs together, using the near-worst runs (90th percentile of CPU use, 95th percentile of memory and run time) plus a safety margin. This is safer than advice from a single run, which might have been unusually small.
+When you run the same job (same job name) at least three times, ClusterFlow also sizes it from all those runs together, using the near-worst runs (90th percentile of CPU use and 95th percentile of run time) and the largest memory peak, plus a safety margin. Time-limit advice waits until the job has finished at least five times. This is safer than advice from a single run, which might have been unusually small. These rules were checked on millions of real jobs from two supercomputing centres: see `docs/validation-eagle.md`.
 
 ## Recommendations
 

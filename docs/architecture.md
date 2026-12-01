@@ -68,7 +68,7 @@ GPUs come from `AllocTRES` (or `ReqTRES`): `gres/gpu=N`, or typed `gres/gpu:<typ
 
 ## Typical-job profiles (v0.12)
 
-`summary.profiles`: per (user, job name) with at least 3 COMPLETED runs: `cpus_needed = ceil(p90 busy cores x 1.2)`, `mem_needed = ceil(p95 peak memory x 1.2)`, `time_needed = p95 run time x 1.5` rounded up to 15 minutes; compared with the median request. Advice only when it reduces the request (memory by at least 1 GB, time by more than half). Sorted by wasted core-hours.
+`summary.profiles`: per (user, job name) with at least 3 COMPLETED runs: `cpus_needed = ceil(p90 busy cores x 1.2)`, `mem_needed = ceil(largest peak memory x 1.5)`, `time_needed = p95 run time x 1.5` rounded up to 15 minutes (only from `time_min_runs` runs, default 5); compared with the median request. Advice only when it reduces the request (memory by at least 1 GB, time by more than half). Sorted by wasted core-hours.
 
 ## Components
 

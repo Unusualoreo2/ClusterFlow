@@ -62,7 +62,11 @@ SYSTEM_END_STATES = ("PREEMPTED", "NODE_FAIL", "BOOT_FAIL")
 # Below this share of jobs with memory figures, memory advice is low confidence
 MEMORY_CONFIDENCE_SHARE = 0.5
 # Centre settings (v0.37): the engine reads SETTINGS; the CLI's --config FILE can override the defaults
-DEFAULT_SETTINGS = {"min_runs": 3, "memory_margin": 1.25, "memory_confidence_share": MEMORY_CONFIDENCE_SHARE}
+# time_min_runs (v0.39): --time advice waits for more runs than memory/CPU advice; on real Eagle history waiting for 5
+# runs instead of 3 cut would-be timeouts from 2.8% to 1.7% (docs/validation-eagle.md)
+DEFAULT_SETTINGS = {"min_runs": 3, "time_min_runs": 5, "memory_margin": 1.25,
+                    "memory_confidence_share": MEMORY_CONFIDENCE_SHARE}
+INT_SETTINGS = ("min_runs", "time_min_runs")
 SETTINGS = dict(DEFAULT_SETTINGS)
 
 
@@ -79,10 +83,10 @@ def load_settings(text):
         if key not in DEFAULT_SETTINGS:
             raise ValueError("line %d: unknown setting '%s' (known: %s)" % (n, key, ", ".join(sorted(DEFAULT_SETTINGS))))
         try:
-            v = int(value) if key == "min_runs" else float(value)
+            v = int(value) if key in INT_SETTINGS else float(value)
         except ValueError:
             raise ValueError("line %d: '%s' needs a number" % (n, key))
-        if ((key == "min_runs" and v < 1) or (key == "memory_margin" and v < 1)
+        if ((key in INT_SETTINGS and v < 1) or (key == "memory_margin" and v < 1)
                 or (key == "memory_confidence_share" and not 0 <= v <= 1)):
             raise ValueError("line %d: '%s' is out of range" % (n, key))
         out[key] = v
@@ -529,10 +533,14 @@ def _slurm_time(seconds):
 
 def summarize_profiles(results, min_runs=None):
     """Advice per (user, job name) from >= min_runs COMPLETED runs, sized to near-worst runs:
-    p90 busy cores x 1.2, p95 peak memory x 1.2, p95 run time x 1.5 (rounded up to 15 min).
+    p90 busy cores x 1.2, largest peak memory x 1.5, p95 run time x 1.5 (rounded up to 15 min).
+    Time advice also needs SETTINGS["time_min_runs"] runs (default 5) when that is more than min_runs.
+    Memory uses the largest peak, not p95: on real CC-IN2P3 history (docs/validation-eagle.md) it cut would-be
+    out-of-memory runs from 2.2% to 0.8% at about the same saving, and an OOM kill loses the whole run.
     Compared with the median request. Sorted by wasted core-hours (desc), then user, name."""
     if min_runs is None:
         min_runs = SETTINGS["min_runs"]
+    time_min_runs = max(min_runs, SETTINGS["time_min_runs"])
     groups = {}
     oom_keys, timeout_keys = set(), set()
     for j in results:
@@ -557,10 +565,10 @@ def summarize_profiles(results, min_runs=None):
         cpus_req = percentile([r["alloc_cpus"] for r in runs], 50)
         p_cores = percentile(cores, 90) if len(cores) >= min_runs else None
         cpus_need = max(1, int(ceil(p_cores * 1.2))) if p_cores is not None else None
-        p_rss = percentile(rss, 95) if len(rss) >= min_runs else None
-        mem_need = int(ceil(p_rss * 1.2)) if p_rss is not None else None
+        p_rss = max(rss) if len(rss) >= min_runs else None
+        mem_need = int(ceil(p_rss * 1.5)) if p_rss is not None else None
         mem_req = percentile(req, 50)
-        p_el = percentile(el, 95) if len(el) >= min_runs else None
+        p_el = percentile(el, 95) if len(el) >= time_min_runs else None
         time_need = int(ceil(p_el * 1.5 / 900.0)) * 900 if p_el is not None else None
         time_req = percentile(limits, 50)
         recs = []
@@ -570,7 +578,7 @@ def summarize_profiles(results, min_runs=None):
                         "instead of %d." % (len(cores), p_cores, cpus_need, cpus_req))
             sbatch.append("#SBATCH --cpus-per-task=%d" % cpus_need)
         if (user, name) not in oom_keys and mem_need is not None and mem_req is not None and mem_req - mem_need >= 1024:
-            recs.append("Across %d runs, peak memory was at most %dM in 95%% of runs: request --mem=%dM instead of "
+            recs.append("Across %d runs, peak memory was at most %dM: request --mem=%dM (largest peak + 50%%) instead of "
                         "%dM." % (len(rss), round(p_rss), mem_need, round(mem_req)))
             sbatch.append("#SBATCH --mem=%dM" % mem_need)
         if (user, name) not in timeout_keys and time_need is not None and time_req is not None and time_need < 0.5 * time_req:
@@ -1623,7 +1631,7 @@ def num(v, decimals=1):
     return "-" if v is None else "{:,.{}f}".format(v, decimals)
 
 
-VERSION = "0.38"
+VERSION = "0.39"
 
 FIX_CATEGORIES = [
     ("request fewer CPUs", lambda r: "--cpus-per-task=" in r),
@@ -2150,7 +2158,8 @@ def main(argv=None):
                          help="your centre's price per GPU-hour, to show what idle GPU time costs")
     parser.add_argument("--currency", default="£", metavar="SYMBOL", help="currency symbol for costs (default: £)")
     parser.add_argument("--config", metavar="FILE",
-                        help="centre settings file (key = value lines): min_runs, memory_margin, memory_confidence_share")
+                        help="centre settings file (key = value lines): min_runs, time_min_runs, memory_margin, "
+                             "memory_confidence_share")
     parser.add_argument("--fix-script", metavar="JOB.sh",
                         help="write JOB.clusterflow.sh: a copy of your job script with --cpus-per-task, --mem and "
                              "--time set from the typical-job advice for its job name (the original is not changed)")

@@ -37,7 +37,8 @@ def row(jid, rss="1000M"):
 
 
 def test_defaults():
-    assert analysis.DEFAULT_SETTINGS == {"min_runs": 3, "memory_margin": 1.25, "memory_confidence_share": 0.5}
+    assert analysis.DEFAULT_SETTINGS == {"min_runs": 3, "time_min_runs": 5, "memory_margin": 1.25,
+                                         "memory_confidence_share": 0.5}
     assert analysis.SETTINGS == analysis.DEFAULT_SETTINGS
 
 
@@ -58,7 +59,8 @@ def test_bad_settings(text):
 def test_apply_resets_first():
     analysis.apply_settings({"min_runs": 5})
     analysis.apply_settings({"memory_margin": 2.0})
-    assert analysis.SETTINGS == {"min_runs": 3, "memory_margin": 2.0, "memory_confidence_share": 0.5}
+    assert analysis.SETTINGS == {"min_runs": 3, "time_min_runs": 5, "memory_margin": 2.0,
+                                 "memory_confidence_share": 0.5}
 
 
 def test_min_runs_used_by_profiles():
@@ -66,6 +68,26 @@ def test_min_runs_used_by_profiles():
     assert len(analysis.analyze(text)["summary"]["profiles"]) == 1
     analysis.apply_settings({"min_runs": 4})
     assert analysis.analyze(text)["summary"]["profiles"] == []
+
+
+def test_time_min_runs_used_by_profiles():
+    # 4 runs of 1 h with a 24 h limit: memory and CPU advice from 3 runs, --time only from time_min_runs (default 5)
+    text = HEAD + "".join(row(i) for i in range(4))
+    p = analysis.analyze(text)["summary"]["profiles"][0]
+    assert p["time_needed_s"] is None and not any("--time" in s for s in p["sbatch"])
+    assert any("--mem" in s for s in p["sbatch"])
+    analysis.apply_settings({"time_min_runs": 4})
+    p = analysis.analyze(text)["summary"]["profiles"][0]
+    assert "#SBATCH --time=01:30:00" in p["sbatch"]
+    analysis.apply_settings({"time_min_runs": 1})          # never fewer than min_runs
+    assert analysis.analyze(HEAD + row(1) + row(2))["summary"]["profiles"] == []
+
+
+def test_time_min_runs_parsed_as_whole_number():
+    assert analysis.load_settings("time_min_runs = 8") == {"time_min_runs": 8}
+    for bad in ("time_min_runs = 0", "time_min_runs = 4.5"):
+        with pytest.raises(ValueError):
+            analysis.load_settings(bad)
 
 
 def test_memory_margin_used_by_job_advice():

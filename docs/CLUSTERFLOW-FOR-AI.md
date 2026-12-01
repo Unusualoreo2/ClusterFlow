@@ -97,7 +97,7 @@ Advice per job (CPU, memory and time advice only for COMPLETED jobs):
 
 Summaries:
 - **Typical jobs** (`profiles`): same user + job name with >= 3 COMPLETED runs; sized from near-worst runs
-  (p90 busy cores x 1.2, p95 memory x 1.2, p95 run time x 1.5). Each gets paste-ready `#SBATCH` lines.
+  (p90 busy cores x 1.2, largest peak memory x 1.5, p95 run time x 1.5; time advice only from 5 runs, setting `time_min_runs`). Each gets paste-ready `#SBATCH` lines.
   If any run of that job ran out of memory (or time), no lower memory (or time) is suggested.
 - **Job arrays**: tasks grouped by array ID. If any task ran out of memory, never suggest lowering memory.
 - **Queue wait by time limit** (`wait_by_limit`): bands up to 1 h / 1-4 h / 4-12 h / 12-24 h / over 24 h, with

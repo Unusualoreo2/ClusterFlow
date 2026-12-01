@@ -21,9 +21,9 @@ def test_fixed_script_and_diff():
     assert r.status_code == 200
     d = r.json()
     assert d["status"] == "fixed" and d["name"] == "param_sweep" and d["runs"] == 12
-    assert "#SBATCH --cpus-per-task=2\n" in d["script"] and "#SBATCH --mem=1080M\n" in d["script"]
+    assert "#SBATCH --cpus-per-task=2\n" in d["script"] and "#SBATCH --mem=1350M\n" in d["script"]
     assert "#SBATCH --time=00:30:00\n" in d["script"]
-    assert any(line.startswith("+#SBATCH --mem=1080M") for line in d["diff"])
+    assert any(line.startswith("+#SBATCH --mem=1350M") for line in d["diff"])
     assert d["out_name"] == "job.clusterflow.sh"
 
 

@@ -1,5 +1,5 @@
 """Advice from a user's typical jobs across many runs (v0.12). Written by the architect.
-Per (user, job name) with >= 3 completed runs: size to near-worst runs (p90 cores, p95 memory, p95 time)."""
+Per (user, job name) with >= 3 completed runs: size to near-worst runs (p90 cores, largest peak memory x 1.5, p95 time; time from 5 runs)."""
 import os
 import subprocess
 import sys
@@ -35,10 +35,10 @@ def test_profile_sizes_to_near_worst_runs():
     assert p["user"] == "ann" and p["name"] == "sim" and p["runs"] == 10
     assert p["cpus_requested"] == 16 and p["cpus_needed"] == 10        # p90 cores = 8 -> ceil(8 x 1.2)
     assert p["mem_requested_mb"] == pytest.approx(65536)
-    assert p["mem_needed_mb"] == 12000                                  # p95 = 10000M -> ceil(10000 x 1.2)
+    assert p["mem_needed_mb"] == 15000                                  # largest peak 10000M -> x 1.5
     assert p["time_needed_s"] == 5400                                   # p95 = 1 h -> 1.5 h
     text = " ".join(p["recommendations"])
-    assert "--cpus-per-task=10" in text and "--mem=12000M" in text and "--time=01:30:00" in text
+    assert "--cpus-per-task=10" in text and "--mem=15000M" in text and "--time=01:30:00" in text
     assert "10 runs" in text
 
 
@@ -46,7 +46,7 @@ def test_one_small_run_does_not_shrink_the_advice():
     # 9 runs need ~30 GB, 1 run used 2 GB: per-job advice for that run would be dangerous, the profile is not
     rows = "".join(run_row(i, rss="30000M") for i in range(1, 10)) + run_row(10, rss="2000M")
     p = a.analyze(HDR + rows)["summary"]["profiles"][0]
-    assert p["mem_needed_mb"] == 36000
+    assert p["mem_needed_mb"] == 45000                                  # largest peak 30000M x 1.5
 
 
 def test_only_completed_runs_and_minimum_three():
@@ -82,3 +82,11 @@ def test_cli_typical_jobs_section(tmp_path):
     out = subprocess.run([sys.executable, cli, str(f)], stdout=subprocess.PIPE, universal_newlines=True, timeout=60).stdout
     assert "Typical jobs (sized from repeated runs)" in out
     assert "ann / sim (10 runs)" in out and "--cpus-per-task=10" in out
+
+
+def test_memory_sized_from_largest_peak_not_p95():
+    # 19 runs at 1000M and one at 3000M: p95 would hide the big run; the advice must cover it (largest peak x 1.5)
+    rows = "".join(run_row(i, rss="1000M") for i in range(1, 20)) + run_row(20, rss="3000M")
+    p = a.analyze(HDR + rows)["summary"]["profiles"][0]
+    assert p["mem_needed_mb"] == 4500
+    assert "#SBATCH --mem=4500M" in p["sbatch"]

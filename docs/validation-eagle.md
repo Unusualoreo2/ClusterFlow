@@ -32,7 +32,7 @@ Sizing rules compared (`tools/research/time_rules.py`, 20,000 groups, 879,010 jo
 - The advice is right about 97% of the time with the defaults and cuts typical limits by about four fifths.
 - **How many runs it waits for matters more than the safety factor.** Waiting for 5 completed runs instead of 3 cuts would-be timeouts by about 40% (2.83% to 1.66%) at the same median saving; the price is advising about 27% fewer runs. A larger multiplier (x2, or the maximum instead of p95) helps less.
 - The remaining misses are mostly jobs whose run time jumps above anything seen before (a new input size, a longer simulation): no rule based on past runs can see those coming. The report's advice should keep saying it is sized from past runs.
-- Centres can already choose the stricter setting: `min_runs = 5` in a `--config` file. Whether to change the default is a product decision (decision pending).
+- Centres can already choose the stricter setting: `min_runs = 5` in a `--config` file. Adopted in v0.39: time advice now waits for 5 runs (setting `time_min_runs`).
 
 ## Reproduce
 
@@ -75,7 +75,7 @@ Memory sizing rules compared (`tools/research/mem_rules.py`, same groups; advice
 
 - **For memory the rule matters, unlike for time.** Sizing from the largest earlier peak instead of the 95th percentile halves would-be out-of-memory failures (2.20% to 1.16%) at almost the same saving. Largest peak x 1.5 brings it to 0.80% while still cutting requests by about three quarters; the price is advising about 20% fewer runs. Waiting for more runs helps too, less strongly.
 - An out-of-memory kill loses the whole run, while a timeout can often be checkpointed, so memory advice deserves the more cautious rule.
-- **Decision for the maintainer:** keep p95 x 1.2, or move typical-job memory advice to max x 1.5 (or max x 1.2). Not changed in the code.
+- Adopted in v0.39: typical-job memory advice is now largest peak x 1.5.
 - Caveats: one site, one month, mostly high-throughput jobs; the job-name stand-in (identical request) may merge different jobs that happen to ask for the same thing, which makes the advice look worse, not better. Re-check on Eagle/Kestrel 2026 (real hashed job names plus cpu_eff and max_mem_eff) when data.nlr.gov is back.
 
 ## Reproduce (memory/CPU)
@@ -86,3 +86,18 @@ python3 tools/research/in2p3_sample.py 12.tsv sample.tsv 3000 1
 python3 tools/validate_typical.py sample.tsv        # about 6 minutes
 python3 tools/research/mem_rules.py sample.tsv      # about 6 minutes
 ```
+
+---
+
+# Adopted in v0.39 (1 Dec 2026)
+
+Defaults changed on the evidence above: typical-job memory = largest earlier peak x 1.5 (was p95 x 1.2); `--time` advice only after 5 completed runs (new setting `time_min_runs`; memory and CPU advice still from `min_runs` = 3). Same samples, same `tools/validate_typical.py`, re-run with v0.39:
+
+| Advice | Data | v0.38 held | v0.39 held | Runs tested (v0.39) | Median saving (v0.39) |
+|---|---|---|---|---|---|
+| `--mem` | CC-IN2P3 | 97.8% | **99.2%** | 29,045 | 77.2% |
+| `--time` | NREL Eagle | 97.1% | **98.4%** | 6,950 | 84.4% |
+| `--time` | CC-IN2P3 | 98.5% | 98.5% | 48,223 | 90.0% |
+| `--cpus-per-task` | CC-IN2P3 | 98.2% | 98.2% | 12,692 | 50.0% |
+
+The price is fewer runs advised (memory 36,648 -> 29,045 on IN2P3; time 9,876 -> 6,950 on Eagle): ClusterFlow now stays quiet a little more often rather than give advice that would fail. Centres that prefer the old behaviour can set `time_min_runs = 3` in a `--config` file.

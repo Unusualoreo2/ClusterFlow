@@ -40,7 +40,7 @@ def test_growing_job_is_caught():
 
 
 def test_time_misses_counted():
-    text = rows("slow", [1000] * 3, elapsed="00:10:00") + rows("slow", [1000], elapsed="01:30:00", start=200)
+    text = rows("slow", [1000] * 5, elapsed="00:10:00") + rows("slow", [1000], elapsed="01:30:00", start=200)
     res = run(text)
     assert res["time"]["tested"] == 1 and res["time"]["fit_rate"] == 0.0
 

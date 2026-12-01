@@ -1,5 +1,5 @@
 """--fix-script JOB.sh: write JOB.clusterflow.sh with the typical-job advice applied to the real job script.
-The original is never changed. Uses the built-in demo data (param_sweep: 12 runs -> cpus 2, mem 1080M, time 00:30:00)."""
+The original is never changed. Uses the built-in demo data (param_sweep: 12 runs -> cpus 2, mem 1350M, time 00:30:00)."""
 import os
 import subprocess
 import sys
@@ -11,7 +11,7 @@ sys.path.insert(0, BACKEND)
 
 from clusterflow_cli import fix_script, script_job_name  # noqa: E402
 
-ADVICE = ["#SBATCH --cpus-per-task=2", "#SBATCH --mem=1080M", "#SBATCH --time=00:30:00"]
+ADVICE = ["#SBATCH --cpus-per-task=2", "#SBATCH --mem=1350M", "#SBATCH --time=00:30:00"]
 
 
 def run(*args):
@@ -22,7 +22,7 @@ def run(*args):
 def test_rewrites_long_options_in_place():
     src = "#!/bin/bash\n#SBATCH --cpus-per-task=4\n#SBATCH --mem=8G\n#SBATCH --time=04:00:00\necho hi\n"
     out, changes = fix_script(src, ADVICE)
-    assert out == "#!/bin/bash\n#SBATCH --cpus-per-task=2\n#SBATCH --mem=1080M\n#SBATCH --time=00:30:00\necho hi\n"
+    assert out == "#!/bin/bash\n#SBATCH --cpus-per-task=2\n#SBATCH --mem=1350M\n#SBATCH --time=00:30:00\necho hi\n"
     assert len(changes) == 3 and all(old for old, _ in changes)
 
 
@@ -30,13 +30,13 @@ def test_short_and_spaced_options_and_comments_kept():
     src = "#!/bin/bash\n#SBATCH -c 4   # threads\n#SBATCH -t 4:00:00\n#SBATCH --mem 8G\nrun\n"
     out, _ = fix_script(src, ADVICE)
     assert "#SBATCH --cpus-per-task=2   # threads\n" in out
-    assert "#SBATCH --time=00:30:00\n" in out and "#SBATCH --mem=1080M\n" in out
+    assert "#SBATCH --time=00:30:00\n" in out and "#SBATCH --mem=1350M\n" in out
     assert "-c 4" not in out and "-t 4" not in out
 
 
 def test_mem_per_cpu_becomes_mem():
-    out, _ = fix_script("#!/bin/bash\n#SBATCH --mem-per-cpu=2G\nrun\n", ["#SBATCH --mem=1080M"])
-    assert "--mem-per-cpu" not in out and "#SBATCH --mem=1080M\n" in out
+    out, _ = fix_script("#!/bin/bash\n#SBATCH --mem-per-cpu=2G\nrun\n", ["#SBATCH --mem=1350M"])
+    assert "--mem-per-cpu" not in out and "#SBATCH --mem=1350M\n" in out
 
 
 def test_missing_settings_added_after_last_sbatch_line():
@@ -54,19 +54,19 @@ def test_no_sbatch_lines_adds_after_shebang():
 
 def test_only_advised_settings_change_and_others_untouched():
     src = "#!/bin/bash\n#SBATCH --cpus-per-task=4\n#SBATCH --mem=8G\n#SBATCH --partition=k2-hipri\nrun\n"
-    out, _ = fix_script(src, ["#SBATCH --mem=1080M"])
+    out, _ = fix_script(src, ["#SBATCH --mem=1350M"])
     assert "#SBATCH --cpus-per-task=4\n" in out and "#SBATCH --partition=k2-hipri\n" in out
 
 
 def test_commented_out_and_body_lines_untouched():
     src = "#!/bin/bash\n##SBATCH --mem=8G\n#SBATCH --mem=8G\necho --mem=8G\n"
-    out, _ = fix_script(src, ["#SBATCH --mem=1080M"])
-    assert "##SBATCH --mem=8G\n" in out and "echo --mem=8G\n" in out and "#SBATCH --mem=1080M\n" in out
+    out, _ = fix_script(src, ["#SBATCH --mem=1350M"])
+    assert "##SBATCH --mem=8G\n" in out and "echo --mem=8G\n" in out and "#SBATCH --mem=1350M\n" in out
 
 
 def test_crlf_script_keeps_line_endings():
-    out, _ = fix_script("#!/bin/bash\r\n#SBATCH --mem=8G\r\nrun\r\n", ["#SBATCH --mem=1080M"])
-    assert out == "#!/bin/bash\r\n#SBATCH --mem=1080M\r\nrun\r\n"
+    out, _ = fix_script("#!/bin/bash\r\n#SBATCH --mem=8G\r\nrun\r\n", ["#SBATCH --mem=1350M"])
+    assert out == "#!/bin/bash\r\n#SBATCH --mem=1350M\r\nrun\r\n"
 
 
 def test_job_name_from_script_or_file_name():
@@ -85,9 +85,9 @@ def test_cli_writes_fixed_copy_and_leaves_original(tmp_path):
     assert r.returncode == 0, r.stderr
     assert script.read_text() == original
     fixed = (tmp_path / "sweep.clusterflow.sh").read_text()
-    assert "#SBATCH --cpus-per-task=2\n" in fixed and "#SBATCH --mem=1080M\n" in fixed
+    assert "#SBATCH --cpus-per-task=2\n" in fixed and "#SBATCH --mem=1350M\n" in fixed
     assert "#SBATCH --time=00:30:00\n" in fixed
-    assert "sized from 12 runs" in r.stdout and "+#SBATCH --mem=1080M" in r.stdout
+    assert "sized from 12 runs" in r.stdout and "+#SBATCH --mem=1350M" in r.stdout
     assert "OMP_NUM_THREADS=4" in r.stdout and "$SLURM_CPUS_PER_TASK" in r.stdout
 
 

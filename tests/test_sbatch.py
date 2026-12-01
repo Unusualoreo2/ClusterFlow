@@ -27,13 +27,15 @@ def test_every_profile_has_sbatch_list():
 
 def test_values_match_the_advice():
     p = profiles()["cfd_mesh"]
-    assert p["sbatch"] == ["#SBATCH --cpus-per-task=13", "#SBATCH --mem=14160M", "#SBATCH --time=04:30:00"]
+    assert p["sbatch"] == ["#SBATCH --cpus-per-task=13", "#SBATCH --mem=17700M", "#SBATCH --time=04:30:00"]
     for line, rec in zip(p["sbatch"], p["recommendations"]):
         assert line.split()[1] in rec                     # same flag=value as the sentence
 
 
 def test_only_settings_with_advice():
-    assert profiles()["train_net"]["sbatch"] == ["#SBATCH --mem=60000M"]
+    # train_net peaks at 50000M of 64G every run: largest peak x 1.5 is over the request, so no --mem advice
+    assert profiles()["train_net"]["sbatch"] == []
+    assert profiles()["param_sweep"]["sbatch"][1] == "#SBATCH --mem=1350M"
     assert profiles()["md_run"]["sbatch"] == []
 
 
@@ -49,7 +51,7 @@ def test_cli_prints_paste_block():
                          encoding="utf-8", env=env, timeout=60).stdout
     lines = out.split("amurphy / cfd_mesh (8 runs)", 1)[1].splitlines()
     i = lines.index("    Paste into your job script:")
-    assert lines[i + 1:i + 4] == ["      #SBATCH --cpus-per-task=13", "      #SBATCH --mem=14160M",
+    assert lines[i + 1:i + 4] == ["      #SBATCH --cpus-per-task=13", "      #SBATCH --mem=17700M",
                                   "      #SBATCH --time=04:30:00"]
     assert lines[i - 1].startswith("    - Across 8 runs, 95% finished")    # after the advice
 
