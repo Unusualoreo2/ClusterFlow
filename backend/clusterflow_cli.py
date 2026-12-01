@@ -780,8 +780,9 @@ def main(argv=None):
                         help="centre settings file (key = value lines): min_runs, time_min_runs, memory_margin, "
                              "memory_confidence_share")
     parser.add_argument("--fix-script", metavar="JOB.sh",
-                        help="write JOB.clusterflow.sh: a copy of your job script with --cpus-per-task, --mem and "
-                             "--time set from the typical-job advice for its job name (the original is not changed)")
+                        help="write JOB.clusterflow.sh: a copy of your job script with --cpus-per-task, --mem, --time "
+                             "and GPUs (--gpus or --gres=gpu) set from the typical-job advice for its job name "
+                             "(the original is not changed)")
     parser.add_argument("--live", action="store_true",
                         help="check jobs that are running now (squeue + sstat): flag idle or stuck jobs while "
                              "they can still be cancelled")

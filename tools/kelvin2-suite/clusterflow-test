@@ -1,0 +1,62 @@
+#!/bin/bash
+# clusterflow-test - run the ClusterFlow sample-job test suite on Kelvin2 and fetch the results.
+#
+# Copies $(dirname "$0")/remote to Kelvin2, submits the sample jobs plus a check job
+# (nothing heavy runs on the login node), waits, then copies results to ~/clusterflow-tests/results/<run>.
+# Needs the shared SSH connection open first (on QUB wifi or VPN):
+#   ssh -o ControlMaster=yes -o ControlPath=~/.ssh/kelvin2.sock -o ControlPersist=4h -fN YOUR_ID@kelvin2.qub.ac.uk
+# Usage: CF_HOST=YOUR_ID@kelvin2.qub.ac.uk tools/kelvin2-suite/clusterflow-test [--bundle dist/clusterflow.py]
+#
+# Options: --bundle FILE  test this local clusterflow.py instead of ~/clusterflow/dist/clusterflow.py on Kelvin2
+#          (it is copied to ~/clusterflow-samples/clusterflow-under-test.py; your Kelvin2 clone is not touched).
+set -euo pipefail
+BUNDLE=
+if [ "${1:-}" = --bundle ]; then BUNDLE=$(realpath "$2"); shift 2; fi
+HOST=${CF_HOST:?set CF_HOST=user@cluster}
+SOCK=${CF_SOCK:-$HOME/.ssh/kelvin2.sock}
+SRC=$(cd "$(dirname "$0")" && pwd)/remote
+LOCAL=$HOME/clusterflow-tests/results
+REMOTE=clusterflow-samples
+SSH=(ssh -o ControlPath="$SOCK" -o BatchMode=yes "$HOST")
+
+if ! ssh -o ControlPath="$SOCK" -O check "$HOST" 2>/dev/null; then
+  echo "No Kelvin2 connection. On QUB wifi, run this and log in, then try again:"
+  echo "  ssh -o ControlMaster=yes -o ControlPath=$SOCK -o ControlPersist=4h -fN $HOST"
+  exit 2
+fi
+
+"${SSH[@]}" "mkdir -p $REMOTE"
+scp -q -o ControlPath="$SOCK" "$SRC"/* "$HOST:$REMOTE/"
+CFENV=
+if [ -n "$BUNDLE" ]; then
+  scp -q -o ControlPath="$SOCK" "$BUNDLE" "$HOST:$REMOTE/clusterflow-under-test.py"
+  CFENV="CF=\$HOME/$REMOTE/clusterflow-under-test.py"
+  echo "Testing bundle $BUNDLE"
+fi
+"${SSH[@]}" "chmod +x $REMOTE/*.sh $REMOTE/*.py"
+
+echo "Submitting sample jobs (Slurm can be slow to accept them)..."
+line=$(timeout 900 "${SSH[@]}" "$CFENV bash $REMOTE/run_tests.sh" | tail -1)
+run=$(sed -n 's/.*run=\([^ ]*\).*/\1/p' <<<"$line")
+check=$(sed -n 's/.*check_job=\([0-9]*\).*/\1/p' <<<"$line")
+[ -n "$run" ] && [ -n "$check" ] || { echo "Submission failed: $line"; exit 1; }
+echo "Run $run, check job $check. Waiting for jobs to finish (about 5 min)..."
+
+while :; do
+  state=$("${SSH[@]}" "test -f $REMOTE/results/$run/summary.txt && echo done || squeue -h -j $check -o %T 2>/dev/null")
+  [ "$state" = done ] && break
+  if [ -z "$state" ]; then   # check job gone but no summary: it crashed
+    "${SSH[@]}" "sleep 5; test -f $REMOTE/results/$run/summary.txt" && break
+    echo "Check job ended without a summary. Its log:"
+    "${SSH[@]}" "cat $REMOTE/results/$run/check.out" || true
+    exit 1
+  fi
+  sleep 20
+done
+
+mkdir -p "$LOCAL"
+scp -q -r -o ControlPath="$SOCK" "$HOST:$REMOTE/results/$run" "$LOCAL/"
+cat "$LOCAL/$run/summary.txt"
+echo
+echo "Results: $LOCAL/$run  (report: $LOCAL/$run/report.html)"
+head -1 "$LOCAL/$run/summary.txt" | grep -q PASS

@@ -1,3 +1,5 @@
+> **Snapshot:** this report describes ClusterFlow as it was at v0.3x, 25 Nov 2026 and is kept for the record. For the current state see `README.md`, `CHANGELOG.md` and `docs/V1-CHECKLIST.md`.
+
 # ClusterFlow: full project report
 
 **Date:** 25 November 2026 (one working day, roughly 11:00 to 15:15)

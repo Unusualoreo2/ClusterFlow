@@ -1,3 +1,5 @@
+> **Snapshot:** this report describes ClusterFlow as it was at v0.20 and is kept for the record. For the current state see `README.md`, `CHANGELOG.md` and `docs/V1-CHECKLIST.md`.
+
 # ClusterFlow progress report (25 Nov 2026)
 
 ## Summary
