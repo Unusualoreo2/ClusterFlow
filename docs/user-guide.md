@@ -57,6 +57,17 @@ If your export covers more than one day, a "Trend by day" (or, for longer period
 
 Enter your centre's price per core-hour (and per GPU-hour) in the "Price the waste" box, or use `--cpu-hour-cost` / `--gpu-hour-cost` on the command line. Ask your HPC team for the rates they charge or budget with; ClusterFlow does not assume any.
 
+## Energy and carbon
+
+The report estimates the energy your jobs used ("Estimated energy", with the CO2e and the same CO2e as kilometres driven in an average petrol car, about 0.17 kg per km in the UK government's 2025 conversion factors) and how much of it went on cores and GPUs you asked for but did not use ("Idle allocations"). The web page shows the same two figures as cards.
+
+How it is worked out, in one sentence: busy cores draw 12 W each, GPUs 300 W, memory 0.3725 W per GB, idle cores and GPUs you were allocated draw half their power (that half is the idle figure), all multiplied by 1.5 for the data centre's cooling and power losses (PUE), and CO2e is 130 g per kWh, about Great Britain's average grid in 2025. This is the [Green Algorithms](https://doi.org/10.1002/advs.202100707) method. It is an estimate from your allocation, not a meter reading: Slurm can record energy (`ConsumedEnergy`), but on clusters like Kelvin2 that is the whole node's power, shared with other people's jobs, so ClusterFlow does not charge it to you.
+
+- No CPU time in the export (`TotalCPU`): your cores are counted as busy and there is no idle figure. A GPU job without GPU utilisation counts only its idle cores, so its idle figure is a lower bound.
+- Jobs the system ended (preempted, node failure) count no idle energy.
+- Not enough figures at all (no `Elapsed`): the energy lines are left out, never shown as zero.
+- Your centre can set its own figures (for example `watts_per_gpu = 700` for H100 nodes, or its own PUE): see centre settings below.
+
 ## Typical jobs
 
 When you run the same job (same job name) at least three times, ClusterFlow also sizes it from all those runs together, using the near-worst runs (90th percentile of CPU use and 95th percentile of run time) and the largest memory peak, plus a safety margin. Time-limit advice waits until the job has finished at least five times. For GPU jobs it also checks how many GPUs were really busy and suggests fewer when most sat idle; `--fix-script` updates `--gpus` or the count in `--gres=gpu:...` for you. This is safer than advice from a single run, which might have been unusually small. These rules were checked on millions of real jobs from two supercomputing centres: see `docs/validation-eagle.md`.
@@ -158,6 +169,12 @@ min_runs = 3                  # runs needed for typical-job advice
 time_min_runs = 5             # runs needed for typical-job --time advice
 memory_margin = 1.25          # per-job and job-array --mem advice: peak x this
 memory_confidence_share = 0.5 # below this share of jobs with memory figures, memory advice is low confidence
+watts_per_core = 12           # energy estimate: W per busy core (Green Algorithms)
+watts_per_gb_memory = 0.3725  # W per GB of memory allocated (Green Algorithms)
+watts_per_gpu = 300           # W per busy GPU (A100/V100 class; an H100 SXM is 700)
+pue = 1.5                     # data-centre overhead (at least 1)
+grid_gco2_per_kwh = 130       # grid carbon intensity (about Great Britain, 2025)
+idle_power_fraction = 0.5     # share of its power an idle allocated core or GPU draws (0 to 1)
 ```
 
 The values shown are the defaults. The report prints a "Centre settings:" line listing the settings read from the file. An unknown key or a bad value is an error, so a typo cannot be ignored silently.

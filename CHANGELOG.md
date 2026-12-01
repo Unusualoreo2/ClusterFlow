@@ -2,6 +2,15 @@
 
 All notable changes to ClusterFlow. Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+- Energy and carbon estimates: per job (`energy_kwh`, `wasted_energy_kwh`), summary totals with CO2e and a petrol-car comparison, and the energy drawn by allocated cores and GPUs that sat idle. Report lines "Estimated energy", "Idle allocations" and "Energy model" (text and HTML), `summary.energy` in JSON, two cards on the web page. A Green Algorithms-style model from each job's allocation (12 W per core, 0.3725 W per GB, 300 W per GPU, idle allocations at 50% power, PUE 1.5, 130 gCO2e/kWh), because Slurm's measured energy is the whole node's, shared with other jobs.
+- Centre settings `watts_per_core`, `watts_per_gb_memory`, `watts_per_gpu`, `pue`, `grid_gco2_per_kwh`, `idle_power_fraction`.
+
+### Changed
+- Slightly faster `merge_steps` and queue-wait summary (offsets the per-job energy work in the 20k-job speed test).
+
 ## [0.39] - 2026-12-01
 
 ### Changed

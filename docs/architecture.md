@@ -91,6 +91,15 @@ Step CPU time lost by Slurm (remote `orted` steps under mpirun, rank steps under
 
 `--config FILE`, `key = value` lines (`analysis.load_settings`, `apply_settings`, `SETTINGS`): `min_runs` (3), `time_min_runs` (5), `memory_margin` (1.25), `memory_confidence_share` (0.5). Unknown keys and out-of-range values are errors.
 
+## Energy and carbon (Unreleased)
+
+A model estimate in the style of Green Algorithms (Lannelongue, Grealey & Inouye, Adv. Sci. 2021), from the allocation, because Slurm's measured `ConsumedEnergy` / `ConsumedEnergyRaw` (acct_gather_energy/ipmi, DCMI node power on Kelvin2, on `.batch` steps) is the whole node's energy, shared with other users' jobs: a 4-CPU job showed ~490 W and an H100 job with 1 of 4 GPUs ~3.9 kW (`data/kelvin2/energy_sacct.txt`). Measured energy is therefore not used.
+
+- Per job (`analyze_job`): `energy_kwh = hours x (cores x W_core + GPUs x W_gpu + memory GB x W_GB) x PUE - idle x (1 - f)` and `wasted_energy_kwh = idle x f`, where idle = (idle core-hours x W_core + idle GPU-hours x W_gpu) x PUE, idle core-hours = `wasted_core_hours`, idle GPU-hours = GPU-hours x (1 - utilisation), f = `idle_power_fraction`. Memory is the job total (`req_mem_mb` x nodes). `wasted_energy_kwh` is None when neither CPU time nor GPU utilisation is known (energy then counts every core busy); system-ended jobs have 0 waste. CPU-only jobs are worked out inline with constants from `_energy_constants()` (computed once per analysis), GPU jobs in `_job_energy`.
+- Summary `energy` (`_energy_summary`): `energy_kwh`, `co2_kg`, `car_km`, `jobs`, `wasted_energy_kwh`, `wasted_co2_kg`, `wasted_car_km`, `wasted_jobs` (jobs with usage figures), `model` (the factors used), `car_kg_co2e_per_km`; None when no job has figures. CO2e = kWh x `grid_gco2_per_kwh`; car comparison `CAR_KG_CO2E_PER_KM` = 0.17 (DESNZ 2025 conversion factors, average petrol car 0.163-0.181 kg/km).
+- Settings (`ENERGY_DEFAULTS`, merged into `DEFAULT_SETTINGS`): `watts_per_core` 12, `watts_per_gb_memory` 0.3725, `watts_per_gpu` 300, `pue` 1.5 (>= 1), `grid_gco2_per_kwh` 130, `idle_power_fraction` 0.5 (0-1); sources in the comments in `analysis.py`.
+- Output: CLI report lines "Estimated energy:", "Idle allocations:", "Energy model:" (so also the HTML summary table), JSON as above, web cards `energyCard` / `idleEnergyCard` (textContent only). Not in `--csv` (its columns are pinned) or the group tables (kept cheap for the 20k-job speed test).
+
 ## Job scripts and running jobs (v0.38)
 
 - `--fix-script JOB.sh` (also `POST /api/fix-script`): finds the job name, applies the typical-job `#SBATCH` lines and writes `JOB.clusterflow.sh` with a diff. Rewrites `--cpus-per-task`/`-c`, `--mem`/`--mem-per-cpu`, `--time`/`-t`, `--gpus`/`-G` and the count in `--gres=gpu[:type]:N`; adds missing settings after the last `#SBATCH` line; warns about hard-coded `OMP_NUM_THREADS` (or MKL/OpenBLAS).
