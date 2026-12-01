@@ -13,6 +13,8 @@ State on 1 Dec 2026, at v0.39. "Done" items name their evidence in the repositor
 - **Docker image** builds and runs as non-root (`tests/test_docker.py`, on the Windows PC).
 - **Docs match the v0.39 CLI** (audit 1 Dec 2026): README, `docs/user-guide.md`, `docs/architecture.md`, `docs/CLUSTERFLOW-FOR-AI.md`; every option in `--help` is documented; the export command matches `EXPORT_COMMAND` in `backend/analysis.py`. `CHANGELOG.md` added.
 
+- **Energy and carbon estimates run live** (Kelvin2, 1 Dec 2026, Slurm job 11186621 on 154 real jobs): 0.25 kWh, idle share shown, model line printed. The 2-GPU summed-gpuutil confirm job 11185142 is queued (about 4 Dec).
+
 - **Reproducible live suite** in `tools/kelvin2-suite/` (host set by `CF_HOST`); `--fix-script` help text names GPUs; the dated reports `docs/progress-report.md` and `docs/project-report-2026-11-25.md` are marked as snapshots.
 
 ## Remaining
