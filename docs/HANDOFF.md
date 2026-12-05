@@ -33,6 +33,16 @@ ClusterFlow (renamed from **HPCFlow** on 25 Nov 2026) analyses Slurm job account
 | Live cluster | **First live run on Kelvin2, 29 Nov 2026** (section 10): pilot 6/6 PASS; 3 bugs fixed, MPI built, `--fix-script` and `--live` added; committed as v0.38. v0.39 sample suite on Kelvin2 26/26 |
 | Rename | Complete everywhere: code, docs, output, local folder and GitHub repo (25 Nov 2026) |
 
+### State on 5 Dec 2026 (v1.2.x), read this before the older notes below
+
+- **Released and public.** GitHub repo `Unusualoreo2/ClusterFlow` is public (MIT); releases v1.0 to v1.2.0 carry `clusterflow.py` as an asset; CI (`.github/workflows/tests.yml`: Python 3.12 full suite, Python 3.8 cluster tool) is green; GitHub Pages serves `docs/` at https://unusualoreo2.github.io/ClusterFlow/ (sample report, validation pages). The gh CLI is signed in with the `workflow` scope.
+- **Git history was rewritten** on 5 Dec 2026 (business plan file and a university email removed); local clone was reset to match. Never push an old clone.
+- **Added since v0.39:** `--check-script`, `--fix-script`, `--live`, `--job ID`, energy and carbon estimates, memory caveats (peaks that vary or grow), failure causes from sacct alone (`summary.failure_causes`), request-size baseline (`summary.request_bands`), UTF-16/Latin-1 export reading. See `CHANGELOG.md`.
+- **Evidence:** `docs/validation-eagle.md`, `docs/validation-frontier.md` (memory margin curve, 2.3M real jobs), `tools/simulate_pilot.py` (invented researchers with known truth; `tests/test_simulated_pilot.py`), `tools/research/frontier.py`.
+- **Tests:** about 1,215 on the Windows PC (3 skip: sh-stub live tests run on Linux). `tools/safe-commit.sh` gates every commit; it no longer needs Qwen for new work (the architect now writes code directly when Qwen is not in the loop).
+- **Still waiting on the user / the outside world:** the Kelvin2 pilot with real researchers (the biggest gap), the NREL 2026 re-check (data.nlr.gov returned 503 on 5 Dec; memory and CPU rules still checked on one dataset without job names), and the user sending the Expanse outreach (draft in `business (private)/outreach-expanse.md`).
+- **Windows notes:** Docker Desktop must be running for `tests/test_docker.py`; the old-Python tests use the embeddable builds in `%LOCALAPPDATA%\Programs\python-embed`. When patching files with scripts, keep each file's line endings (CRLF in the working tree).
+
 ## 3. How the work is done (the user's rules)
 
 - **Architect / boss = the AI coding assistant, local Qwen = builder.** The architect writes the spec and tests; Qwen3-Coder implements; the architect verifies and only implements itself after Qwen fails twice. **Use Qwen whenever possible to save the architect usage.**
