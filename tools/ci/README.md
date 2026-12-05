@@ -1,4 +1,4 @@
-# Automatic tests on GitHub (not active yet)
+# Automatic tests on GitHub (active: moved to .github/workflows/tests.yml on 5 Dec 2026)
 
 `tests.yml` runs all tests on Python 3.12 and the cluster tool on Python 3.8 on every push.
 
