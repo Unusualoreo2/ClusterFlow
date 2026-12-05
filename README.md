@@ -2,6 +2,8 @@
 
 A Slurm job efficiency analyser that shows how much of the requested CPU, memory and time jobs actually used, and what to request next time.
 
+**[Sample report and validation](https://unusualoreo2.github.io/ClusterFlow/)**: see a report without installing anything, and how the advice was backtested on millions of real jobs.
+
 ## Export your jobs
 
 ```
