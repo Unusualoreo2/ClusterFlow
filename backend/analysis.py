@@ -714,6 +714,31 @@ _SUMMARY_FIELDS = itemgetter("wasted_core_hours", "cpu_efficiency", "memory_effi
                              "wait_from", "alloc_gpus", "system_ended", "attempts")
 
 
+MEMORY_SPREAD_FACTOR = 2.5   # largest peak / median peak: memory depends a lot on the input
+MEMORY_TREND_FACTOR = 1.3    # median of the latest third of runs / median of the first third
+TREND_MIN_RUNS = 6
+
+
+def memory_caveats(rss):
+    """Plain-language warnings about memory advice from peaks in run order. History cannot foresee an input larger
+    than any it has seen: say when the peaks vary a lot (simulated pilot: a rare 5x input broke 1.3% of runs) or
+    keep growing (the advice is outdated within a few runs)."""
+    notes = []
+    if len(rss) < TREND_MIN_RUNS:
+        return notes
+    med = percentile(rss, 50)
+    big = max(rss)
+    if med and big / med >= MEMORY_SPREAD_FACTOR:
+        notes.append("Peak memory varied a lot between runs (typically %dM, up to %dM): it depends on the input, so "
+                     "check the largest input before relying on this --mem." % (round(med), round(big)))
+    third = len(rss) // 3
+    early, late = percentile(rss[:third], 50), percentile(rss[-third:], 50)
+    if early and late and late / early >= MEMORY_TREND_FACTOR:
+        notes.append("Peak memory is growing: about %dM in the first runs, about %dM in the latest. This --mem may be "
+                     "too small soon: re-check after the next runs." % (round(early), round(late)))
+    return notes
+
+
 def summarize_profiles(results, min_runs=None):
     """Advice per (user, job name) from >= min_runs COMPLETED runs, sized to near-worst runs:
     p90 busy cores x 1.2, largest peak memory x 1.5, p95 run time x 1.5 (rounded up to 15 min).
@@ -801,8 +826,9 @@ def summarize_profiles(results, min_runs=None):
             recs.append("Across %d runs, at most %.1f GPUs were busy in 90%% of runs: request --gpus=%d instead of %d."
                         % (len(busy_gpus), p_gpus, gpus_need, gpus_req))
             sbatch.append("#SBATCH --gpus=%d" % gpus_need)
+        caveats = memory_caveats(rss) if any(s.startswith("#SBATCH --mem=") for s in sbatch) else []
         profiles.append({
-            "user": user, "name": name, "runs": n,
+            "user": user, "name": name, "runs": n, "caveats": caveats,
             "measured": dict({"cpu": len(cores), "memory": len(rss), "time": len(el)}, **({"gpu": len(busy_gpus)} if gpus_req else {})),
             "cpus_requested": cpus_req, "cpus_needed": cpus_need,
             "mem_requested_mb": mem_req, "mem_needed_mb": mem_need,

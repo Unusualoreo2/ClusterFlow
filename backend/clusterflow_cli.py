@@ -192,6 +192,7 @@ def plan_fix_script(result, script, script_name="job.sh", user=None):
     if not p["sbatch"]:
         plan.update(status="well_sized", message="'%s' (%d runs) is already well sized." % (name, p["runs"]))
         return plan
+    plan["warnings"].extend(p.get("caveats", []))
     sbatch = list(p["sbatch"])
     sbatch_opts = re.findall(r"(?m)^\s*#SBATCH\s+(--ntasks(?:-per-node)?|-n|--gpus-per-node|--gpus-per-task|"
                              r"--gpus-per-socket)\b", script)
@@ -585,6 +586,8 @@ def report(result, top):
             lines.append("  %s / %s (%d runs)" % (p["user"] or "-", p["name"], p["runs"]))
             for rec in p["recommendations"]:
                 lines.append("    - " + rec)
+            for note in p.get("caveats", []):
+                lines.append("    Note: " + note)
             if p.get("sbatch"):
                 lines.append("    Paste into your job script:")
                 for s in p["sbatch"]:
