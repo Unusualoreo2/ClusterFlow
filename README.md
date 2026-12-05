@@ -69,7 +69,7 @@ December 2024 data, comprising 2,374,219 jobs, was processed in about 72 seconds
 
 ClusterFlow has been run live on QUB's Kelvin2 (29 Nov - 1 Dec 2026): the pilot kit in `pilot/` passed 6/6 and a wider sample-job suite (CPU, memory, time, arrays, MPI, GPU) passed 26/26. It has not yet been piloted by real Kelvin2 users.
 
-The typical-job rules were backtested on real job history (NREL Eagle and CC-IN2P3): see `docs/validation-eagle.md`.
+The typical-job rules were backtested on real job history (NREL Eagle and CC-IN2P3): see `docs/validation-eagle.md`. What each memory safety margin buys and risks, on 2.3 million real jobs: `docs/validation-frontier.md`.
 
 ## GPU jobs
 

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" role="img" aria-labelledby="t d" font-family="system-ui, sans-serif">
+<title id="t">Memory advice: saving against out-of-memory risk</title>
+<desc id="d">As the safety margin grows from 1.0x to 3.0x, out-of-memory kills fall from about 4.4% to 0.45% of advised runs while saved memory-hours fall from about 1.08 million to 0.42 million. The shipped 1.5x margin gives 0.80% and 819 thousand.</desc>
+<style>:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--grid:#e4e3df;--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a}@media (prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--grid:#34332f;--s1:#3987e5;--s2:#d95926;--s3:#199e70}}text{fill:var(--ink2);font-size:12px}.h{fill:var(--ink);font-size:16px;font-weight:600}.g{stroke:var(--grid);stroke-width:1}</style>
+<rect width="760" height="440" fill="var(--bg)"/>
+<text class="h" x="78" y="26">Right-sizing memory: what each safety margin buys and risks</text>
+<text x="78" y="46">CC-IN2P3 December 2024, 2.3 million real jobs; advice from earlier runs only, tested on the next run</text>
+<line class="g" x1="78" x2="730" y1="370.0" y2="370.0"/>
+<text x="70" y="374.0" text-anchor="end">0</text>
+<line class="g" x1="78" x2="730" y1="314.4" y2="314.4"/>
+<text x="70" y="318.4" text-anchor="end">200 k</text>
+<line class="g" x1="78" x2="730" y1="258.7" y2="258.7"/>
+<text x="70" y="262.7" text-anchor="end">400 k</text>
+<line class="g" x1="78" x2="730" y1="203.1" y2="203.1"/>
+<text x="70" y="207.1" text-anchor="end">600 k</text>
+<line class="g" x1="78" x2="730" y1="147.5" y2="147.5"/>
+<text x="70" y="151.5" text-anchor="end">800 k</text>
+<line class="g" x1="78" x2="730" y1="91.8" y2="91.8"/>
+<text x="70" y="95.8" text-anchor="end">1000 k</text>
+<text x="78.0" y="390" text-anchor="middle">0%</text>
+<text x="222.9" y="390" text-anchor="middle">1%</text>
+<text x="367.8" y="390" text-anchor="middle">2%</text>
+<text x="512.7" y="390" text-anchor="middle">3%</text>
+<text x="657.6" y="390" text-anchor="middle">4%</text>
+<text x="404.0" y="418" text-anchor="middle">Runs that would have run out of memory (lower is safer)</text>
+<text transform="translate(18,217.0) rotate(-90)" text-anchor="middle">GB-hours of request saved (thousands, higher is better)</text>
+<polyline fill="none" stroke="var(--s1)" stroke-width="2" points="709.7,68.2 375.0,79.9 298.2,87.9 246.1,103.3 217.1,119.3 204.1,132.2 193.9,142.1 178.0,166.1 164.9,188.2 147.5,222.9 143.2,252.0"/>
+<circle cx="709.7" cy="68.2" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>1.00x margin, 3 earlier runs: 4.36% out of memory, 1084k GB-h saved, median saving 76%</title></circle>
+<text x="685.7" y="72.2" text-anchor="middle">1.0x</text>
+<circle cx="375.0" cy="79.9" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>1.05x margin, 3 earlier runs: 2.05% out of memory, 1042k GB-h saved, median saving 77%</title></circle>
+<circle cx="298.2" cy="87.9" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>1.10x margin, 3 earlier runs: 1.52% out of memory, 1013k GB-h saved, median saving 76%</title></circle>
+<circle cx="246.1" cy="103.3" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>1.20x margin, 3 earlier runs: 1.16% out of memory, 958k GB-h saved, median saving 75%</title></circle>
+<text x="234.1" y="93.3" text-anchor="middle">1.2x</text>
+<circle cx="217.1" cy="119.3" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>1.30x margin, 3 earlier runs: 0.96% out of memory, 901k GB-h saved, median saving 77%</title></circle>
+<circle cx="204.1" cy="132.2" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>1.40x margin, 3 earlier runs: 0.87% out of memory, 854k GB-h saved, median saving 77%</title></circle>
+<circle cx="193.9" cy="142.1" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>1.50x margin, 3 earlier runs: 0.80% out of memory, 819k GB-h saved, median saving 77%</title></circle>
+<circle cx="193.9" cy="142.1" r="9" fill="none" stroke="var(--ink)" stroke-width="1.5"/>
+<line x1="199.9" y1="149.1" x2="233.9" y2="204.1" stroke="var(--ink)" stroke-width="1"/>
+<text x="237.9" y="208.1">shipped 1.5x margin: 0.80% out of memory,</text>
+<text x="237.9" y="224.1">819k GB-hours saved, median request cut 77%</text>
+<circle cx="178.0" cy="166.1" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>1.75x margin, 3 earlier runs: 0.69% out of memory, 733k GB-h saved, median saving 77%</title></circle>
+<circle cx="164.9" cy="188.2" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>2.00x margin, 3 earlier runs: 0.60% out of memory, 653k GB-h saved, median saving 77%</title></circle>
+<text x="186.9" y="202.2" text-anchor="middle">2.0x</text>
+<circle cx="147.5" cy="222.9" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>2.50x margin, 3 earlier runs: 0.48% out of memory, 528k GB-h saved, median saving 75%</title></circle>
+<circle cx="143.2" cy="252.0" r="4" fill="var(--s1)" stroke="var(--bg)" stroke-width="2"><title>3.00x margin, 3 earlier runs: 0.45% out of memory, 424k GB-h saved, median saving 75%</title></circle>
+<text x="143.2" y="270.0" text-anchor="middle">3.0x</text>
+<polyline fill="none" stroke="var(--s2)" stroke-width="2" points="617.0,79.8 317.1,91.1 253.3,98.7 209.8,113.4 186.7,128.7 176.5,141.0 167.8,150.3 156.2,173.5 146.1,194.9 131.6,228.3 125.8,256.3"/>
+<circle cx="617.0" cy="79.8" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>1.00x margin, 5 earlier runs: 3.72% out of memory, 1043k GB-h saved, median saving 76%</title></circle>
+<circle cx="317.1" cy="91.1" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>1.05x margin, 5 earlier runs: 1.65% out of memory, 1002k GB-h saved, median saving 77%</title></circle>
+<circle cx="253.3" cy="98.7" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>1.10x margin, 5 earlier runs: 1.21% out of memory, 975k GB-h saved, median saving 76%</title></circle>
+<circle cx="209.8" cy="113.4" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>1.20x margin, 5 earlier runs: 0.91% out of memory, 922k GB-h saved, median saving 75%</title></circle>
+<circle cx="186.7" cy="128.7" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>1.30x margin, 5 earlier runs: 0.75% out of memory, 867k GB-h saved, median saving 77%</title></circle>
+<circle cx="176.5" cy="141.0" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>1.40x margin, 5 earlier runs: 0.68% out of memory, 823k GB-h saved, median saving 77%</title></circle>
+<circle cx="167.8" cy="150.3" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>1.50x margin, 5 earlier runs: 0.62% out of memory, 789k GB-h saved, median saving 77%</title></circle>
+<circle cx="156.2" cy="173.5" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>1.75x margin, 5 earlier runs: 0.54% out of memory, 706k GB-h saved, median saving 77%</title></circle>
+<circle cx="146.1" cy="194.9" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>2.00x margin, 5 earlier runs: 0.47% out of memory, 629k GB-h saved, median saving 77%</title></circle>
+<circle cx="131.6" cy="228.3" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>2.50x margin, 5 earlier runs: 0.37% out of memory, 509k GB-h saved, median saving 75%</title></circle>
+<circle cx="125.8" cy="256.3" r="4" fill="var(--s2)" stroke="var(--bg)" stroke-width="2"><title>3.00x margin, 5 earlier runs: 0.33% out of memory, 408k GB-h saved, median saving 74%</title></circle>
+<polyline fill="none" stroke="var(--s3)" stroke-width="2" points="502.5,104.7 253.3,115.4 201.2,122.4 169.3,135.9 150.4,149.9 141.8,161.1 136.0,169.4 127.3,190.4 120.0,209.8 108.4,239.4 105.5,264.8"/>
+<circle cx="502.5" cy="104.7" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>1.00x margin, 10 earlier runs: 2.93% out of memory, 953k GB-h saved, median saving 76%</title></circle>
+<circle cx="253.3" cy="115.4" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>1.05x margin, 10 earlier runs: 1.21% out of memory, 915k GB-h saved, median saving 77%</title></circle>
+<circle cx="201.2" cy="122.4" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>1.10x margin, 10 earlier runs: 0.85% out of memory, 890k GB-h saved, median saving 76%</title></circle>
+<circle cx="169.3" cy="135.9" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>1.20x margin, 10 earlier runs: 0.63% out of memory, 841k GB-h saved, median saving 75%</title></circle>
+<circle cx="150.4" cy="149.9" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>1.30x margin, 10 earlier runs: 0.50% out of memory, 791k GB-h saved, median saving 77%</title></circle>
+<circle cx="141.8" cy="161.1" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>1.40x margin, 10 earlier runs: 0.44% out of memory, 751k GB-h saved, median saving 76%</title></circle>
+<circle cx="136.0" cy="169.4" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>1.50x margin, 10 earlier runs: 0.40% out of memory, 721k GB-h saved, median saving 77%</title></circle>
+<circle cx="127.3" cy="190.4" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>1.75x margin, 10 earlier runs: 0.34% out of memory, 645k GB-h saved, median saving 77%</title></circle>
+<circle cx="120.0" cy="209.8" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>2.00x margin, 10 earlier runs: 0.29% out of memory, 575k GB-h saved, median saving 77%</title></circle>
+<circle cx="108.4" cy="239.4" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>2.50x margin, 10 earlier runs: 0.21% out of memory, 469k GB-h saved, median saving 75%</title></circle>
+<circle cx="105.5" cy="264.8" r="4" fill="var(--s3)" stroke="var(--bg)" stroke-width="2"><title>3.00x margin, 10 earlier runs: 0.19% out of memory, 378k GB-h saved, median saving 74%</title></circle>
+<line x1="396" x2="418" y1="300" y2="300" stroke="var(--s1)" stroke-width="2"/>
+<text x="426" y="304">3 earlier runs (shipped)</text>
+<line x1="396" x2="418" y1="320" y2="320" stroke="var(--s2)" stroke-width="2"/>
+<text x="426" y="324">5 earlier runs</text>
+<line x1="396" x2="418" y1="340" y2="340" stroke="var(--s3)" stroke-width="2"/>
+<text x="426" y="344">10 earlier runs</text>
+</svg>

@@ -5,6 +5,9 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- `docs/validation-frontier.md`, `tools/research/frontier.py` and `frontier_chart.py`: the saving-versus-risk curve of the memory safety margin on 2.3 million real CC-IN2P3 jobs (shipped 1.5x: 0.80% would-be out-of-memory kills, 77% median request cut, about 160 GB-hours saved per GB-hour lost).
+
+### Added
 - **Why jobs did not finish:** failed, cancelled, timed-out and out-of-memory jobs are grouped by likely cause from `sacct` alone (state, exit code and signal, run time, memory peak against the request): out of memory, time limit, SIGKILL with memory at its limit, segmentation fault, abort, command not found (127), not executable (126), failure within a minute (set-up error), program error late in the run, cancelled. Each cause gets a count, plain advice and example job IDs; `summary.failure_causes` in JSON, a section in the text and HTML reports and on the web page; `exit_signal` per job. No logs are read, so the causes are named as likely.
 
 ## [1.1.0] - 2026-12-05
