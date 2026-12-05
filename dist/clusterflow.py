@@ -1532,10 +1532,14 @@ def classify_failure(j):
 def summarize_failures(jobs, examples=3):
     """Failed, cancelled, timed-out and out-of-memory jobs grouped by likely cause, most common first."""
     groups = {}
+    has_codes = any(j.get("exit_code") is not None for j in jobs)
     for j in jobs:
         c = classify_failure(j)
         if c is None:
             continue
+        if c[0] == "failed_other" and not has_codes:
+            c = ("failed_no_exit_code", "Failed (reason unknown)", "This export has no ExitCode column, so the reason "
+                 "cannot be told. Re-export with ExitCode (the export command in the README includes it).")
         g = groups.get(c[0])
         if g is None:
             g = groups[c[0]] = {"cause": c[0], "title": c[1], "advice": c[2], "count": 0, "wasted_core_hours": 0.0,

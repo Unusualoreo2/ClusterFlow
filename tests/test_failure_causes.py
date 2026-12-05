@@ -70,3 +70,10 @@ def test_summary_groups_and_orders_by_count():
 def test_all_completed_gives_empty_list():
     r = analyze(HEADER + "\n" + row(1, "COMPLETED", "0:0") + "\n")
     assert r["summary"]["failure_causes"] == []
+
+
+def test_failed_without_exit_code_column_says_so():
+    header = "JobID|JobName|User|Partition|State|Submit|Start|Elapsed|Timelimit|AllocCPUS|TotalCPU|ReqMem|MaxRSS"
+    line = "1|j|u|p|FAILED|2026-11-01T10:00:00|2026-11-01T10:01:00|00:10:00|01:00:00|2|00:05:00|4096M|"
+    causes = analyze(header + "\n" + line + "\n")["summary"]["failure_causes"]
+    assert causes[0]["cause"] == "failed_no_exit_code" and "ExitCode column" in causes[0]["advice"]
