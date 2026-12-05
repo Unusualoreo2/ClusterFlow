@@ -4,6 +4,12 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+- `tools/simulate_pilot.py` (and `tests/test_simulated_pilot.py`): simulated researchers with known true usage; advice built from their history is checked against their future runs. 20 seeds, 9 personas: advice would have broken about 0.3% of future runs (heavy-tailed memory is the weak spot, as expected); well-sized jobs get no change advice.
+
+### Fixed
+- Exports saved as UTF-16 (what Windows PowerShell's `>` writes), Latin-1 or with a BOM crashed with a traceback; they are now read (CLI, stdin, `--compare`, web upload). Binary files get a clear error.
+
 ## [1.0] - 2026-12-05
 
 First release. Everything below under "Added", "Changed" and "Fixed" since 0.39 ships in 1.0. Full test run on Windows with Docker, real Python 3.6.8 and 3.8.10 and Node: 1170 passed. Windows test portability fixed (LF fixtures, POSIX join for remote log folders).

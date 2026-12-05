@@ -26,3 +26,5 @@ State on 5 Dec 2026, at v1.0. Remaining items 1 (full Windows run) and 5 (releas
 5. **Release:** set `VERSION = "1.0"` in `backend/clusterflow_cli.py` and the Version line in `docs/HANDOFF.md` together (a test checks they match), add a `[1.0]` section to `CHANGELOG.md`, rebuild `dist/clusterflow.py`, tag the commit.
 
 Not needed for v1.0: Roofline analysis from hardware counters and a hosted multi-user version (README roadmap).
+
+- **Simulated pilots and bug hunt (5 Dec 2026).** `tools/simulate_pilot.py`: 9 invented researchers, 20 seeds; advice from history broke about 0.3% of future runs (worst: heavy-tailed memory, 1.3%); 3000 mutated exports and 6000 malformed job scripts produced no crash. Found and fixed: UTF-16/Latin-1 exports crashed (`tests/test_encodings.py`).
