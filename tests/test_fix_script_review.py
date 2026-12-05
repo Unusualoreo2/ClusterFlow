@@ -2,6 +2,7 @@
 or write something Slurm rejects; typical-job CPU/GPU advice is not given for multi-node runs; the web API never sizes
 one user's script from another user's runs."""
 import os
+import pytest
 import sys
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -67,6 +68,7 @@ def test_shared_job_name_across_users_is_ambiguous_without_user():
 
 
 def test_api_user_field():
+    pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     import main
     text = HEAD + runs("sim", user="ann") + runs("sim", user="bob", cpus=32, start=300)

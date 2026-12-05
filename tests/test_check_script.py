@@ -326,7 +326,7 @@ def test_history_unknown_name_is_info():
 # ---- CLI ----------------------------------------------------------------------------------------------------------
 def test_cli_exit_codes_and_no_sacct(tmp_path):
     good = tmp_path / "good.sh"
-    good.write_text("#!/bin/bash\n#SBATCH --time=10\n./p\n", newline="\n")
+    good.write_bytes("#!/bin/bash\n#SBATCH --time=10\n./p\n".encode())
     bad = tmp_path / "bad.sh"
     bad.write_bytes(b"#!/bin/bash\r\n#SBATCH --time=10\r\n./p\r\n")
     r = run("--check-script", str(good))
@@ -339,7 +339,7 @@ def test_cli_with_export_and_json(tmp_path):
     export = tmp_path / "jobs.txt"
     export.write_text(DEMO_SACCT)
     script = tmp_path / "param_sweep.sh"
-    script.write_text("#!/bin/bash\n#SBATCH -c 4\n#SBATCH -t 04:00:00\n./p\n", newline="\n")
+    script.write_bytes("#!/bin/bash\n#SBATCH -c 4\n#SBATCH -t 04:00:00\n./p\n".encode())
     r = run(str(export), "--check-script", str(script), "--json")
     assert r.returncode == 0
     fs = json.loads(r.stdout)
@@ -348,7 +348,7 @@ def test_cli_with_export_and_json(tmp_path):
 
 def test_cli_log_folder_checked_in_working_directory(tmp_path):
     script = tmp_path / "job.sh"
-    script.write_text("#!/bin/bash\n#SBATCH --time=10\n#SBATCH -o logs/%j.out\n./p\n", newline="\n")
+    script.write_bytes("#!/bin/bash\n#SBATCH --time=10\n#SBATCH -o logs/%j.out\n./p\n".encode())
     assert "'logs'" in run("--check-script", "job.sh", cwd=str(tmp_path)).stdout
     (tmp_path / "logs").mkdir()
     assert "no problems found" in run("--check-script", "job.sh", cwd=str(tmp_path)).stdout
@@ -361,6 +361,7 @@ def test_cli_missing_file():
 
 # ---- web API ------------------------------------------------------------------------------------------------------
 def test_api_static_and_with_history():
+    pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     import main
     client = TestClient(main.app)
