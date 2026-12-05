@@ -4,6 +4,8 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-05
+
 ### Added
 - `docs/validation-frontier.md`, `tools/research/frontier.py` and `frontier_chart.py`: the saving-versus-risk curve of the memory safety margin on 2.3 million real CC-IN2P3 jobs (shipped 1.5x: 0.80% would-be out-of-memory kills, 77% median request cut, about 160 GB-hours saved per GB-hour lost).
 
