@@ -77,6 +77,8 @@ def test_finished_jobs_in_sacct_are_ignored():
 # ---- command line, with stub Slurm commands on PATH --------------------------------------------------------
 @pytest.fixture
 def fake_slurm(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("stub Slurm commands are sh scripts; run on Linux")
     def tool(name, body):
         p = tmp_path / name
         p.write_text("#!/bin/sh\n" + body)
@@ -106,6 +108,8 @@ def test_cli_live_json(fake_slurm):
 
 
 def test_cli_live_no_running_jobs(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("stub Slurm commands are sh scripts; run on Linux")
     p = tmp_path / "squeue"
     p.write_text("#!/bin/sh\nexit 0\n")
     p.chmod(0o755)

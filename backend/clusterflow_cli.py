@@ -1,4 +1,5 @@
 import os
+import posixpath
 import sys
 import argparse
 import subprocess
@@ -1284,7 +1285,7 @@ def check_script(script_text, result=None, script_name="job.sh", user=None, dir_
                 continue
             if chdir and any(ch in chdir for ch in "%$~`"):
                 continue
-            if not dir_exists(os.path.join(chdir, folder) if chdir else folder):
+            if not dir_exists(posixpath.join(chdir, folder) if chdir else folder):
                 made = [k for k, c in code if re.search(r"\bmkdir\b.*(\s|/)%s/?(\s|$)" % re.escape(folder), c)]
                 add("warning", n, "The folder '%s' for --%s does not exist here: Slurm does not create it, and the "
                                   "job fails at once without a log. Run 'mkdir -p %s' before sbatch%s."
