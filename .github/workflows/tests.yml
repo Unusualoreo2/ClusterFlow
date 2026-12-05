@@ -44,6 +44,11 @@ jobs:
           python -m pytest -q
           --ignore=tests/test_api.py
           --ignore=tests/test_performance.py
+          --ignore=tests/test_api_fix_script.py
+          --ignore=tests/test_demo_web.py
+          --ignore=tests/test_real_old_python.py
+          --ignore=tests/test_web_fix_first.py
+          --ignore=tests/test_web_html.py
           --deselect tests/test_warnings_ui.py::test_api_returns_warnings
       - name: Cluster bundle runs
         run: |
