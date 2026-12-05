@@ -1,6 +1,6 @@
 # ClusterFlow v1.0 release checklist
 
-State on 1 Dec 2026, at v0.39. "Done" items name their evidence in the repository.
+State on 5 Dec 2026, at v1.0. Remaining items 1 (full Windows run) and 5 (release) are done; CI (2), real-user pilot (3) and NREL 2026 re-check (4) still need the user or the data site. "Done" items name their evidence in the repository.
 
 ## Done
 

@@ -4,6 +4,10 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.0] - 2026-12-05
+
+First release. Everything below under "Added", "Changed" and "Fixed" since 0.39 ships in 1.0. Full test run on Windows with Docker, real Python 3.6.8 and 3.8.10 and Node: 1170 passed. Windows test portability fixed (LF fixtures, POSIX join for remote log folders).
+
 ### Added
 - `--check-script JOB.sh`: checks a job script for common mistakes before you submit it, with line numbers: settings sbatch rejects or silently ignores (`#SBATCH` after the first command, `# SBATCH` typos, misspelt options, bad `--time`, two memory options, no `#!`, Windows line breaks), thread counts that do not match `--cpus-per-task`, GPUs that look unused, `srun`/`mpirun` task counts, idle `--ntasks`, missing log folders. Exit code 1 on errors (`--check-script job.sh && sbatch job.sh`). With an export it also checks the job name's past runs (oversized requests, repeated out-of-memory or timeout with the same request). Also `POST /api/check-script` and a **Check script** button on the web page.
 
