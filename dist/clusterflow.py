@@ -1070,9 +1070,13 @@ def analyze_job(job, energy=None):
     wait_s = None
     wait_from = None
     exit_text = get("ExitCode")
+    exit_signal = None
     if exit_text:
-        exit_str = exit_text.split(":")[0]
+        exit_parts = exit_text.split(":")
+        exit_str = exit_parts[0]
         exit_code = int(exit_str) if exit_str.isdigit() else None
+        if len(exit_parts) > 1 and exit_parts[1].isdigit() and exit_parts[1] != "0":
+            exit_signal = int(exit_parts[1])
     else:
         exit_code = None
     if submit_str and start_str and submit_str != "Unknown" and start_str != "None":
@@ -1209,6 +1213,7 @@ def analyze_job(job, energy=None):
         "wait_s": wait_s,
         "wait_from": wait_from,
         "exit_code": exit_code,
+        "exit_signal": exit_signal,
         "timelimit_s": timelimit_s,
         "array_id": None if type(job_id) is str and "_" not in job_id else _array_id(job_id),
         "max_rss_mb": max_rss_mb,
@@ -1436,6 +1441,76 @@ def summarize_arrays(results):
     entries.sort(key=lambda e: (-e["wasted_core_hours"], e["array_id"]))
     
     return entries
+
+
+def classify_failure(j):
+    """Why a job that did not complete ended as it did, from what sacct records (state, exit code and signal, run
+    time, memory peak against request). Returns (key, title, advice) or None. No logs are read, so these are the
+    likely causes, named as such."""
+    first = (j["state"].split() or [""])[0]
+    if j["system_ended"] or first not in ("FAILED", "CANCELLED", "OUT_OF_MEMORY", "TIMEOUT"):
+        return None
+    code, sig, el = j.get("exit_code"), j.get("exit_signal"), j.get("elapsed_s") or 0
+    if first == "OUT_OF_MEMORY":
+        return ("out_of_memory", "Out of memory", "Slurm killed it for passing its memory request: request more --mem.")
+    if first == "TIMEOUT":
+        return ("timeout", "Hit the time limit", "It was still running when the limit came: request more --time, or "
+                "make the job save progress and restart.")
+    if first == "CANCELLED":
+        return ("cancelled", "Cancelled", "Cancelled by its owner or an administrator (scancel); core-hours used "
+                "before that are still counted.")
+    peak, req = j.get("max_rss_mb"), j.get("req_mem_mb")
+    if sig == 9 or code == 137:
+        if peak and req and peak >= 0.9 * req:
+            return ("killed_memory", "Killed with memory at its limit",
+                    "SIGKILL while memory use was at %.0f%% of the request: almost certainly out of memory without "
+                    "the OUT_OF_MEMORY label. Request more --mem." % (100.0 * peak / req))
+        return ("killed", "Killed (SIGKILL)", "Something killed it outright: an administrator, a node problem, or a "
+                "memory limit that Slurm did not record. Check the .err file and ask support.")
+    if sig == 11 or code == 139:
+        return ("segfault", "Crashed (segmentation fault)", "The program crashed (signal 11): a bug, a bad input file, or "
+                "a library built for a different node type. Check the .err file.")
+    if sig == 6 or code == 134:
+        return ("abort", "Aborted (signal 6)", "The program stopped itself after an internal error (often a failed "
+                "assertion, or an out-of-memory inside a library). Check the .err file.")
+    if sig == 15 or code == 143:
+        return ("terminated", "Terminated (signal 15)", "It was asked to stop: by the scheduler (limit or preemption), "
+                "an administrator, or a failing parallel step. Check the .err file.")
+    if code == 127:
+        return ("command_not_found", "Command not found (exit 127)", "A command in the script does not exist here: a "
+                "module not loaded, a wrong path, or a program missing on this node type.")
+    if code == 126:
+        return ("not_executable", "Not executable (exit 126)", "A file in the script could not be run: missing execute "
+                "permission (chmod +x), or built for another architecture.")
+    if code and el < 60:
+        return ("early_failure", "Failed within a minute", "It stopped after %d s with a non-zero exit code: usually a "
+                "set-up error in the script (input path, module, typo). Read the .out and .err files; resubmitting "
+                "unchanged will fail the same way." % el)
+    if code:
+        return ("program_error", "Program ended with an error", "The program itself reported failure (exit code %d) "
+                "after %s. Read the .err file." % (code, _hms(el)))
+    return ("failed_other", "Failed", "Slurm marked it FAILED with no exit code recorded. Read the .out and .err files.")
+
+
+def summarize_failures(jobs, examples=3):
+    """Failed, cancelled, timed-out and out-of-memory jobs grouped by likely cause, most common first."""
+    groups = {}
+    for j in jobs:
+        c = classify_failure(j)
+        if c is None:
+            continue
+        g = groups.get(c[0])
+        if g is None:
+            g = groups[c[0]] = {"cause": c[0], "title": c[1], "advice": c[2], "count": 0, "wasted_core_hours": 0.0,
+                                "examples": []}
+        g["count"] += 1
+        g["wasted_core_hours"] += j.get("wasted_core_hours") or 0
+        if len(g["examples"]) < examples:
+            g["examples"].append(j["job_id"])
+    out = sorted(groups.values(), key=lambda g: (-g["count"], g["cause"]))
+    for g in out:
+        g["wasted_core_hours"] = round(g["wasted_core_hours"], 1)
+    return out
 
 
 def summarize_outcomes(jobs):
@@ -1743,6 +1818,7 @@ def _summarise(rows, jobs):
         by_partition = _summarize_groups(group_stats, list(map(_PARTITION_FIELD, analyzed_jobs)))
     
     outcomes, top_exit_codes = summarize_outcomes(analyzed_jobs)
+    failure_causes = summarize_failures(analyzed_jobs) if outcomes["completed"] < job_count else []
     column_warnings = _column_warnings(headers)
     return {
         "jobs": analyzed_jobs,
@@ -1765,6 +1841,7 @@ def _summarise(rows, jobs):
             },
             "outcomes": outcomes,
             "top_exit_codes": top_exit_codes,
+            "failure_causes": failure_causes,
             "avg_cpu_efficiency": avg_cpu_efficiency,
             "avg_memory_efficiency": avg_memory_efficiency,
             "total_wasted_core_hours": total_wasted_core_hours,
@@ -2439,6 +2516,13 @@ def report(result, top):
         lines += _group_table("By user", summary["by_user"], top)
     if summary.get("by_partition"):
         lines += _group_table("By partition", summary["by_partition"], top)
+    causes = summary.get("failure_causes")
+    if causes:
+        lines.append("Why jobs did not finish (likely causes, from sacct only):")
+        for g in causes[:5]:
+            lines.append("  %d x %s: %s" % (g["count"], g["title"], g["advice"]))
+            lines.append("      e.g. job %s" % ", ".join(g["examples"]))
+        lines.append("")
     trend = summary.get("trend") or {"period": None, "rows": []}
     if len(trend["rows"]) >= 2:
         lines += _group_table("Trend by %s" % trend["period"], trend["rows"])

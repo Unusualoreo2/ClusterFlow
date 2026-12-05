@@ -81,6 +81,7 @@ GPUs come from `AllocTRES` (or `ReqTRES`): `gres/gpu=N`, or typed `gres/gpu:<typ
 - Requeued jobs: only the last attempt is kept; `attempts` per job, `requeued_count` in the summary (v0.32).
 - `summary.data_quality`: share of jobs with usable CPU, memory and time figures; memory advice is marked low confidence when under `memory_confidence_share` (default 0.5) of jobs have memory figures (v0.34).
 - `summary.outcomes` (completed, failed, cancelled, out of memory, timed out, ended by system, other) and `top_exit_codes` (top 3 non-zero exit codes of FAILED jobs); `exit_code` per job (v0.36).
+- `summary.failure_causes` (v1.2): for jobs ending FAILED, CANCELLED, TIMEOUT or OUT_OF_MEMORY (not system-ended), `analysis.classify_failure` picks the first matching rule: OUT_OF_MEMORY, TIMEOUT, CANCELLED; then for FAILED: signal 9 / exit 137 (with peak memory >= 90% of the request: killed for memory, else killed), signal 11 / 139 segfault, signal 6 / 134 abort, signal 15 / 143 terminated, exit 127 command not found, exit 126 not executable, non-zero exit within 60 s early failure, other non-zero exit program error, no exit code failed. Grouped by cause with count, core-hours wasted and up to 3 example job IDs, most common first. `exit_signal` per job is the second part of `ExitCode` when non-zero.
 - Advice never lowers memory (or time) for a job array or typical job where any task or run already ran out of it (v0.24).
 
 ## MPI and multi-node jobs (v0.38)

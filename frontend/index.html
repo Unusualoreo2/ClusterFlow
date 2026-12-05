@@ -759,6 +759,21 @@
         }
 
         // Typical jobs: advice from repeated runs (built with textContent only)
+        // Why jobs did not finish: likely causes from sacct only (textContent only)
+        function renderFailureCauses(causes) {
+            if (!causes.length) return;
+            const heading = document.createElement('h3');
+            heading.textContent = 'Why jobs did not finish (likely causes)';
+            groupsSection.appendChild(heading);
+            const ul = document.createElement('ul');
+            causes.slice(0, 8).forEach(g => {
+                const li = document.createElement('li');
+                li.textContent = g.count + ' x ' + g.title + ': ' + g.advice + ' (e.g. job ' + g.examples.join(', ') + ')';
+                ul.appendChild(li);
+            });
+            groupsSection.appendChild(ul);
+        }
+
         function renderProfiles(profiles) {
             const withAdvice = profiles.filter(p => p.recommendations.length).slice(0, 20);
             if (!withAdvice.length) return;
@@ -912,6 +927,7 @@
             }
             renderWaitByLimit(data.summary.wait_by_limit || []);
             renderArrays(data.summary.arrays || []);
+            renderFailureCauses(data.summary.failure_causes || []);
             renderProfiles(data.summary.profiles || []);
 
             // Show at most MAX_ROWS jobs, most wasteful first (the CSV download still has all jobs)

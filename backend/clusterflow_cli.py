@@ -570,6 +570,13 @@ def report(result, top):
         lines += _group_table("By user", summary["by_user"], top)
     if summary.get("by_partition"):
         lines += _group_table("By partition", summary["by_partition"], top)
+    causes = summary.get("failure_causes")
+    if causes:
+        lines.append("Why jobs did not finish (likely causes, from sacct only):")
+        for g in causes[:5]:
+            lines.append("  %d x %s: %s" % (g["count"], g["title"], g["advice"]))
+            lines.append("      e.g. job %s" % ", ".join(g["examples"]))
+        lines.append("")
     trend = summary.get("trend") or {"period": None, "rows": []}
     if len(trend["rows"]) >= 2:
         lines += _group_table("Trend by %s" % trend["period"], trend["rows"])

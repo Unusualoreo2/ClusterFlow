@@ -4,6 +4,9 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+- **Why jobs did not finish:** failed, cancelled, timed-out and out-of-memory jobs are grouped by likely cause from `sacct` alone (state, exit code and signal, run time, memory peak against the request): out of memory, time limit, SIGKILL with memory at its limit, segmentation fault, abort, command not found (127), not executable (126), failure within a minute (set-up error), program error late in the run, cancelled. Each cause gets a count, plain advice and example job IDs; `summary.failure_causes` in JSON, a section in the text and HTML reports and on the web page; `exit_signal` per job. No logs are read, so the causes are named as likely.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added
