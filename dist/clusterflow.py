@@ -1875,14 +1875,45 @@ def sacct_command(days, all_users=False):
     return cmd
 
 
+def decode_export(raw, label="the input"):
+    """Bytes of an export -> text. Handles UTF-8 (with or without BOM), UTF-16 (what Windows PowerShell's '>' writes)
+    and Latin-1 (user names with accents on old systems). Binary data is refused with a clear message."""
+    if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        return raw.decode("utf-16")
+    if raw[:3] == codecs.BOM_UTF8:
+        raw = raw[3:]
+    if b"\x00" in raw:
+        if raw[:200].count(b"\x00") > 20 and (raw[1:2] == b"\x00" or raw[0:1] == b"\x00"):
+            try:
+                return raw.decode("utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be")
+            except UnicodeDecodeError:
+                pass
+        raise ValueError("%s is not a text file (binary data). Export it with: sacct -P ... > jobs.txt" % label)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def read_export_file(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        return decode_export(raw, path)
+    except ValueError as e:
+        fail(str(e))
+
+
 def read_input(args):
     if args.file is not None and args.days is None:
         if args.file == "-":
-            return sys.stdin.read()
+            try:
+                return decode_export(sys.stdin.buffer.read(), "standard input")
+            except ValueError as e:
+                fail(str(e))
         else:
             try:
-                with open(args.file, 'r', encoding='utf-8-sig') as f:
-                    return f.read()
+                return read_export_file(args.file)
             except FileNotFoundError:
                 fail("File not found: " + args.file)
     else:
@@ -3340,8 +3371,7 @@ def main(argv=None):
         result["cost"] = cost
     if args.compare:
         try:
-            with open(args.compare, "r", encoding="utf-8-sig") as f:
-                before = analyze(f.read())
+            before = analyze(read_export_file(args.compare))
         except OSError as e:
             fail("cannot read %s: %s" % (args.compare, e))
         except ValueError as e:

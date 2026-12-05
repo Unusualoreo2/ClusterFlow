@@ -2,7 +2,7 @@ from fastapi import FastAPI, File, Request, UploadFile, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pathlib import Path
 from analysis import analyze
-from clusterflow_cli import DEMO_SACCT, check_script, fix_first, html_report, plan_fix_script
+from clusterflow_cli import DEMO_SACCT, decode_export, check_script, fix_first, html_report, plan_fix_script
 from pydantic import BaseModel
 
 # Constants
@@ -59,15 +59,12 @@ async def _run(raw: bytes) -> dict:
     if not raw or not raw.strip():
         raise HTTPException(400, "The file is empty.")
     
-    # Check for null bytes or invalid UTF-8
-    if b"\x00" in raw:
-        raise HTTPException(400, "This does not look like a text sacct export.")
-    
+    # UTF-8, UTF-16 (PowerShell) and Latin-1 are accepted; binary data is not
     try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeError:
+        text = decode_export(raw, "This file")
+    except ValueError:
         raise HTTPException(400, "This does not look like a text sacct export.")
-    
+
     # Call analysis
     try:
         result = analyze(text)
