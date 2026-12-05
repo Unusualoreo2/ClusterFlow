@@ -8,7 +8,7 @@ Reads Slurm `sacct` output and tells researchers and HPC teams what their jobs a
 
 - Backtested on real job history: [what each memory safety margin buys and risks, on 2.3 million CC-IN2P3 jobs](validation-frontier.md), and [time advice on 11 million NREL Eagle jobs](validation-eagle.md). Advice is built only from earlier runs and tested on the next one.
 - Every number is explainable by hand: [formulas and rules](architecture.md).
-- Run live on QUB's Kelvin2; [pilot guide](pilot-guide.md).
+- Run live on QUB's Kelvin2; [pilot guide](pilot-guide.md). Want to try it on your own jobs? [A 10-minute handout for researchers](researcher-pilot.md), with a short feedback form.
 
 ## Try it
 

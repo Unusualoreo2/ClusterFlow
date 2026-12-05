@@ -76,4 +76,4 @@ python3 ../clusterflow.py --days 1 --anonymise
 python3 ~/clusterflow/clusterflow.py --days 30
 ```
 
-The most useful feedback is any recommendation that looks wrong for a job you know well.
+The most useful feedback is any recommendation that looks wrong for a job you know well. To get feedback from real researchers, hand them `docs/researcher-pilot.md` (a 10-minute trial with six feedback questions).
