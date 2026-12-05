@@ -154,6 +154,7 @@ def test_api_lone_surrogate_is_400(path, body):
 
 
 def test_api_huge_json_body_rejected_before_parsing():
+    pytest.importorskip("fastapi")
     import main
     # not even valid JSON: only a size check made before parsing can answer 413 (otherwise 422)
     body = b'{"text":"' + b"x" * (2 * main.MAX_BYTES + 1024)
