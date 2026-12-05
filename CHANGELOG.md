@@ -4,6 +4,9 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+- **How much of a request jobs here actually use**, by request size (memory: up to 4 GB ... over 256 GB; cores: 1 ... over 64): job count, median and 90th percentile of the share used, and the out-of-memory share. A baseline for a researcher with a new job and no history. `summary.request_bands`; section in the text/HTML reports and on the web page. Bands under 20 jobs are left out. On CC-IN2P3 December 2024, 90% of jobs asking for 5-16 cores kept under 44% of them busy.
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

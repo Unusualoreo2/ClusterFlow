@@ -810,6 +810,33 @@
             groupsSection.appendChild(ul);
         }
 
+        // How much of a request jobs use, by request size (textContent only)
+        function renderRequestBands(rb) {
+            [['memory', 'Memory asked', 'Out of memory'], ['cpus', 'Cores asked', null]].forEach(([key, title, extra]) => {
+                const rows = (rb && rb[key]) || [];
+                if (!rows.length) return;
+                const heading = document.createElement('h3');
+                heading.textContent = 'How much of the ' + (key === 'memory' ? 'memory' : 'cores') + ' jobs here actually use';
+                groupsSection.appendChild(heading);
+                const table = document.createElement('table');
+                table.className = 'groups-table';
+                const head = table.createTHead().insertRow();
+                [title, 'Jobs', 'Median used', '90% used under'].concat(extra ? [extra] : []).forEach(t => {
+                    const th = document.createElement('th');
+                    th.textContent = t;
+                    head.appendChild(th);
+                });
+                const body = table.createTBody();
+                rows.forEach(r => {
+                    const row = body.insertRow();
+                    [r.label, r.jobs, Math.round(r.median_used_pct) + '%', Math.round(r.p90_used_pct) + '%']
+                        .concat(extra ? [r.oom_pct.toFixed(2) + '%'] : [])
+                        .forEach(v => { row.insertCell().textContent = String(v); });
+                });
+                groupsSection.appendChild(table);
+            });
+        }
+
         function renderWaitByLimit(bands) {
             if (bands.length < 2) return;
             const heading = document.createElement('h3');
@@ -926,6 +953,7 @@
                              trend.period === 'day' ? 'Day' : 'Week of', trend.rows);
             }
             renderWaitByLimit(data.summary.wait_by_limit || []);
+            renderRequestBands(data.summary.request_bands || {});
             renderArrays(data.summary.arrays || []);
             renderFailureCauses(data.summary.failure_causes || []);
             renderProfiles(data.summary.profiles || []);

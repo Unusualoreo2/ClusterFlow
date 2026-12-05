@@ -846,6 +846,43 @@ def summarize_profiles(results, min_runs=None):
     return profiles
 
 
+REQUEST_BANDS_MEMORY = [("up to 4 GB", 4096), ("4-16 GB", 16384), ("16-64 GB", 65536), ("64-256 GB", 262144), ("over 256 GB", None)]
+REQUEST_BANDS_CPUS = [("1 core", 1), ("2-4 cores", 4), ("5-16 cores", 16), ("17-64 cores", 64), ("over 64 cores", None)]
+REQUEST_BAND_MIN_JOBS = 20
+
+
+def summarize_request_bands(results):
+    """How much of a request jobs here actually use, by request size: a baseline for a researcher with a new job and no
+    history. Memory: share of the request the peak used; CPUs: share of the allocated cores kept busy. Per band: job
+    count, median and 90th percentile of the share used, and (memory) the share of jobs that ran out of memory. Bands
+    with fewer than REQUEST_BAND_MIN_JOBS jobs are left out; system-ended jobs are not counted."""
+    out = {}
+    for key, bands, size_field, used_field in (("memory", REQUEST_BANDS_MEMORY, "req_mem_mb", "memory_efficiency"),
+                                              ("cpus", REQUEST_BANDS_CPUS, "alloc_cpus", "cpu_efficiency")):
+        used = {label: [] for label, _ in bands}
+        oom = {label: 0 for label, _ in bands}
+        for j in results:
+            size, share = j.get(size_field), j.get(used_field)
+            if j["system_ended"] or not size or share is None:
+                continue
+            for label, top in bands:
+                if top is None or size <= top:
+                    break
+            used[label].append(min(share, 100.0))
+            if j["state"].startswith("OUT_OF_MEMORY"):
+                oom[label] += 1
+        rows = []
+        for label, _ in bands:
+            vals = used[label]
+            if len(vals) < REQUEST_BAND_MIN_JOBS:
+                continue
+            rows.append({"label": label, "jobs": len(vals), "median_used_pct": round(percentile(vals, 50), 1),
+                         "p90_used_pct": round(percentile(vals, 90), 1),
+                         "oom_pct": round(100.0 * oom[label] / len(vals), 2) if key == "memory" else None})
+        out[key] = rows
+    return out
+
+
 WAIT_BANDS = [("up to 1 h", 3600), ("1-4 h", 14400), ("4-12 h", 43200), ("12-24 h", 86400), ("over 24 h", None)]
 
 
@@ -1855,6 +1892,7 @@ def _summarise(rows, jobs):
             "energy": _energy_summary(analyzed_jobs, energy_k[4]),
             "trend": summarize_trend(analyzed_jobs, group_stats),
             "wait_by_limit": summarize_wait_by_limit(analyzed_jobs),
+            "request_bands": summarize_request_bands(analyzed_jobs),
             "profiles": summarize_profiles(analyzed_jobs),
             "arrays": summarize_arrays(analyzed_jobs),
             "by_user": by_user,
@@ -2536,6 +2574,20 @@ def report(result, top):
             lines.append("  Longer limits waited longer here (90% mark): shorter limits can start sooner via Slurm backfill. Not a promise.")
         else:
             lines.append("  Waits did not grow with the time limit on this data.")
+        lines.append("")
+    rb = summary.get("request_bands") or {}
+    if rb.get("memory") or rb.get("cpus"):
+        lines.append("How much of a request jobs here actually use (a baseline for a new job)")
+        for key, title in (("memory", "Memory asked"), ("cpus", "Cores asked")):
+            rows = rb.get(key) or []
+            if not rows:
+                continue
+            lines.append("  %-14s %7s   %-12s %-16s%s" % (title, "jobs", "median used", "90% used under",
+                                                          "  out of memory" if key == "memory" else ""))
+            for r in rows:
+                lines.append("  %-14s %7s   %10.0f%%  %14.0f%%%s" % (
+                    r["label"], num(r["jobs"], 0), r["median_used_pct"], r["p90_used_pct"],
+                    "  %12.2f%%" % r["oom_pct"] if r["oom_pct"] is not None else ""))
         lines.append("")
     profiles = [p for p in summary.get("profiles", []) if p["recommendations"]][:max(0, top)]
     if profiles:

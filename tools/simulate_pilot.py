@@ -68,6 +68,9 @@ def personas(rnd):
         # busy GPU: no GPU advice expected
         Persona("ivy", "finetune", 8, 65536, 43200, 20, ln(40000, 0.05), ln(30000, 0.1), lambda i: 6 + rnd.random(),
                 gpus=1, gpu_util=lambda i: 85 + rnd.random() * 10, partition="gpu"),
+        # generic job name reused for two different workloads: a quick light one and a long heavy one
+        Persona("joe", "run", 8, 65536, 86400, 60, lambda i: 2000 if i % 3 else 40000,
+                lambda i: 600 if i % 3 else 30000, lambda i: 1.0 if i % 3 else 7.5),
         # tiny quick jobs, many of them
         Persona("frank", "plot_results", 4, 8192, 3600, 60, ln(900, 0.2), ln(90, 0.3), lambda i: 0.8),
     ]

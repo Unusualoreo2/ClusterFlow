@@ -591,6 +591,20 @@ def report(result, top):
         else:
             lines.append("  Waits did not grow with the time limit on this data.")
         lines.append("")
+    rb = summary.get("request_bands") or {}
+    if rb.get("memory") or rb.get("cpus"):
+        lines.append("How much of a request jobs here actually use (a baseline for a new job)")
+        for key, title in (("memory", "Memory asked"), ("cpus", "Cores asked")):
+            rows = rb.get(key) or []
+            if not rows:
+                continue
+            lines.append("  %-14s %7s   %-12s %-16s%s" % (title, "jobs", "median used", "90% used under",
+                                                          "  out of memory" if key == "memory" else ""))
+            for r in rows:
+                lines.append("  %-14s %7s   %10.0f%%  %14.0f%%%s" % (
+                    r["label"], num(r["jobs"], 0), r["median_used_pct"], r["p90_used_pct"],
+                    "  %12.2f%%" % r["oom_pct"] if r["oom_pct"] is not None else ""))
+        lines.append("")
     profiles = [p for p in summary.get("profiles", []) if p["recommendations"]][:max(0, top)]
     if profiles:
         lines.append("Typical jobs (sized from repeated runs)")
