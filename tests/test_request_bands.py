@@ -46,3 +46,16 @@ def test_report_has_the_section_on_real_sized_data():
     rows = [row(i, "8192M", 1024) for i in range(30)]
     out = clusterflow_cli.report(analyze(HEADER + "\n" + "\n".join(rows) + "\n"), 5)
     assert "How much of a request jobs here actually use" in out and "4-16 GB" in out
+
+
+def test_check_script_gives_the_baseline_for_a_job_without_history(tmp_path):
+    import clusterflow_cli
+    rows = [row(i, "8192M", 1024) for i in range(30)]
+    result = analyze(HEADER + "\n" + "\n".join(rows) + "\n")
+    script = "#!/bin/bash\n#SBATCH --job-name=brand_new\n#SBATCH --mem=8G\n#SBATCH --time=01:00:00\n./prog\n"
+    msgs = [f["message"] for f in clusterflow_cli.check_script(script, result, "new.sh", "u", lambda p: True)]
+    assert any("No past runs of 'brand_new'" in m for m in msgs)
+    assert any("jobs asking for 4-16 GB of memory (30 jobs) used a median of 12%" in m for m in msgs)
+    # no memory request in the script: no baseline line
+    msgs = [f["message"] for f in clusterflow_cli.check_script("#!/bin/bash\n#SBATCH --job-name=x2\n./p\n", result, "x.sh", "u", lambda p: True)]
+    assert not any("on this cluster jobs asking" in m for m in msgs)

@@ -3346,6 +3346,20 @@ def check_script(script_text, result=None, script_name="job.sh", user=None, dir_
     return findings
 
 
+def _baseline_note(result, mem_mb):
+    """For a job with no history: what jobs asking for the same amount of memory on this cluster actually used."""
+    if not mem_mb:
+        return None
+    for row in (result["summary"].get("request_bands") or {}).get("memory", []):
+        edge = {"up to 4 GB": 4096, "4-16 GB": 16384, "16-64 GB": 65536, "64-256 GB": 262144, "over 256 GB": None}[row["label"]]
+        if edge is None or mem_mb <= edge:
+            return ("No history for this job, but on this cluster jobs asking for %s of memory (%d jobs) used a median "
+                    "of %.0f%% of it, and 90%% used under %.0f%%. Start from the real need, not a round number, and "
+                    "check the peak with seff or ClusterFlow after the first run." % (
+                        row["label"], row["jobs"], row["median_used_pct"], row["p90_used_pct"]))
+    return None
+
+
 def _history_checks(script_text, result, script_name, user, opts, cpus, tasks, task_opts):
     """Findings from the job name's past runs: typical-job advice not yet applied, and repeated OOM / TIMEOUT runs
     with a request no bigger than theirs."""
@@ -3362,14 +3376,18 @@ def _history_checks(script_text, result, script_name, user, opts, cpus, tasks, t
         return [{"severity": "info", "line": None,
                  "message": "Several users run jobs named '%s' (%s): past runs not checked (export one user's jobs "
                             "with sacct -u USER)." % (name, ", ".join(users))}]
-    if not jobs:
-        return [{"severity": "info", "line": None, "message": "No past runs of '%s' in the export." % name}]
-    fix = "Run --fix-script %s to apply it." % os.path.basename(script_name or "job.sh")
     mem_v, mem_line = opts.get("mem", (None, None))
     mem = _mem_mb(mem_v)
     mpc_v, mpc_line = opts.get("mem-per-cpu", (None, None))
     if mem is None and _mem_mb(mpc_v) and tasks:
         mem, mem_line = _mem_mb(mpc_v) * (cpus or 1) * tasks, mpc_line
+    if not jobs:
+        found = [{"severity": "info", "line": None, "message": "No past runs of '%s' in the export." % name}]
+        base = _baseline_note(result, mem)
+        if base:
+            found.append({"severity": "info", "line": mem_line, "message": base})
+        return found
+    fix = "Run --fix-script %s to apply it." % os.path.basename(script_name or "job.sh")
     time_v, time_line = opts.get("time", (None, None))
     time_s = _time_s(time_v) if time_v and _TIME_FORMS.match(time_v) else None
     gpus_v, gpus_line = opts.get("gpus", (None, None))
