@@ -1,0 +1,3 @@
+title: ClusterFlow
+description: Slurm job efficiency analyser. What your jobs used, what to request next time, and why jobs failed.
+theme: jekyll-theme-minimal

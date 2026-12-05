@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>ClusterFlow report</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; background: #fff; }
+table.summary { border-collapse: collapse; margin: 1rem 0; }
+table.summary th { text-align: left; padding: .25rem 1.5rem .25rem 0; font-weight: 600; }
+table.summary td { padding: .25rem 0; }
+.banner { background: #fff4d6; padding: .5rem .75rem; border-radius: 4px; }
+.note { color: #6b4e00; }
+pre { background: #f5f5f5; padding: 1rem; overflow-x: auto; font-size: .85rem; }
+@media print { body { margin: 0; max-width: none; } pre { white-space: pre-wrap; background: none; } }
+</style>
+</head>
+<body>
+<p class="banner">Demo: built-in sample data (made up for illustration, not from a real cluster)</p>
+<h1>ClusterFlow report: 32 jobs analysed</h1>
+<table class="summary"><tr><th>Avg CPU efficiency</th><td>53%</td></tr>
+<tr><th>Avg memory efficiency</th><td>42%</td></tr>
+<tr><th>Wasted core-hours</th><td>663.0</td></tr>
+<tr><th>Avg queue wait</th><td>1h 23m</td></tr>
+<tr><th>Max queue wait</th><td>4h 00m</td></tr>
+<tr><th>Queue wait from</th><td>submit time (export Eligible to leave out holds and dependencies)</td></tr>
+<tr><th>GPU jobs</th><td>3</td></tr>
+<tr><th>GPU-hours</th><td>72.0</td></tr>
+<tr><th>Avg GPU utilisation</th><td>18%</td></tr>
+<tr><th>Estimated energy</th><td>53.1 kWh (6.90 kg CO2e, like driving 40.6 km in an average petrol car)</td></tr>
+<tr><th>Idle allocations</th><td>19.3 kWh (2.50 kg CO2e) drawn by allocated cores and GPUs that sat idle</td></tr>
+<tr><th>Energy model</th><td>estimate from what jobs were allocated, not metered (Green Algorithms method: 12 W/core, 300 W/GPU, idle at 50% power, PUE 1.5, 130 gCO2e/kWh)</td></tr>
+<tr><th>Job outcomes</th><td>27 completed, 3 out of memory, 2 timed out</td></tr>
+<tr><th>Usable figures</th><td>CPU 100%, memory 100%, time 100% of jobs</td></tr></table>
+<h2>What to fix first</h2><ul class="fix-first"><li>20 jobs: request fewer CPUs (542.0 core-hours wasted)</li><li>20 jobs: request less memory (1,320.7 GB-hours of memory unused)</li><li>12 jobs: request a shorter time limit</li><li>6 jobs: close to the memory limit</li><li>3 jobs: request fewer GPUs or check GPU use (59.0 GPU-hours idle)</li><li>3 jobs: ran out of memory</li><li>2 jobs: hit the time limit</li></ul><h2>Details</h2><pre>By user
+  NAME              JOBS    CPU    MEM    WASTED
+  amurphy              8    31%    16%     531.0
+  jkelly               6    91%    94%      96.0
+  ocallaghan           3    83%    76%      24.0
+  rbrennan            12    31%    11%      11.0
+  sdoyle               3    94%   100%       1.0
+
+By partition
+  NAME              JOBS    CPU    MEM    WASTED
+  compute             26    45%    32%     638.0
+  gpu                  3    83%    76%      24.0
+  himem                3    94%   100%       1.0
+
+Why jobs did not finish (likely causes, from sacct only):
+  3 x Out of memory: Slurm killed it for passing its memory request: request more --mem.
+      e.g. job 4471401, 4471402, 4471403
+  2 x Hit the time limit: It was still running when the limit came: request more --time, or make the job save progress and restart.
+      e.g. job 4471305, 4471306
+
+Trend by day
+  NAME              JOBS    CPU    MEM    WASTED
+  2026-11-16           4    58%    50%     160.0
+  2026-11-17           4    61%    57%     150.3
+  2026-11-18          17    42%    26%     167.3
+  2026-11-19           4    77%    75%      97.3
+  2026-11-20           3    69%    61%      88.0
+
+Queue wait by time limit
+  1-4 h              15 jobs  median 30m      90% within 50m
+  4-12 h             17 jobs  median 2h 15m   90% within 4h 00m
+  Longer limits waited longer here (90% mark): shorter limits can start sooner via Slurm backfill. Not a promise.
+
+Typical jobs (sized from repeated runs)
+  amurphy / cfd_mesh (8 runs)
+    - Across 8 runs, at most 10.7 cores were busy in 90% of runs: request --cpus-per-task=13 instead of 32.
+    - Across 8 runs, peak memory was at most 11800M: request --mem=17700M (largest peak + 50%) instead of 65536M.
+    - Across 8 runs, 95% finished within 03:00:00: request --time=04:30:00 instead of 12:00:00.
+    Paste into your job script:
+      #SBATCH --cpus-per-task=13
+      #SBATCH --mem=17700M
+      #SBATCH --time=04:30:00
+  ocallaghan / train_net (3 runs)
+    - Across 3 runs, at most 0.7 GPUs were busy in 90% of runs: request --gpus=1 instead of 4.
+    Paste into your job script:
+      #SBATCH --gpus=1
+  rbrennan / param_sweep (12 runs)
+    - Across 12 runs, at most 1.2 cores were busy in 90% of runs: request --cpus-per-task=2 instead of 4.
+    - Across 12 runs, peak memory was at most 900M: request --mem=1350M (largest peak + 50%) instead of 8192M.
+    - Across 12 runs, 95% finished within 00:20:00: request --time=00:30:00 instead of 04:00:00.
+    Paste into your job script:
+      #SBATCH --cpus-per-task=2
+      #SBATCH --mem=1350M
+      #SBATCH --time=00:30:00
+  Or let ClusterFlow edit a copy: python3 clusterflow.py --fix-script your_job.sh
+
+Job arrays (1)
+  4472000  param_sweep  12 tasks (12 COMPLETED)  CPU 31%  MEM 11%  WASTED 11.0
+    - Average CPU efficiency over 12 tasks is 31.2%: request --cpus-per-task=2 instead of 4.
+    - Peak memory over 12 tasks is 900M of 8192M requested: request --mem=1125M for this array.
+    - The longest of 12 tasks used 8.3% of the time limit: request --time=00:30:00 for this array.
+
+Top 5 jobs by wasted core-hours
+  4471201  cfd_mesh  CPU 29%  MEM 14%  TIME 25%  WASTED 68.0
+    - CPU efficiency is 29.2%: request --cpus-per-task=12 instead of 32, or check the code really runs in parallel.
+    - Memory efficiency is 13.7%: request --mem=11250M instead.
+  4471206  cfd_mesh  CPU 29%  MEM 17%  TIME 25%  WASTED 68.0
+    - CPU efficiency is 29.2%: request --cpus-per-task=12 instead of 32, or check the code really runs in parallel.
+    - Memory efficiency is 16.8%: request --mem=13750M instead.
+  4471202  cfd_mesh  CPU 30%  MEM 14%  TIME 25%  WASTED 67.0
+    - CPU efficiency is 30.2%: request --cpus-per-task=12 instead of 32, or check the code really runs in parallel.
+    - Memory efficiency is 14.3%: request --mem=11750M instead.
+  4471207  cfd_mesh  CPU 30%  MEM 17%  TIME 25%  WASTED 67.0
+    - CPU efficiency is 30.2%: request --cpus-per-task=12 instead of 32, or check the code really runs in parallel.
+    - Memory efficiency is 17.4%: request --mem=14250M instead.
+  4471203  cfd_mesh  CPU 31%  MEM 15%  TIME 25%  WASTED 66.0
+    - CPU efficiency is 31.2%: request --cpus-per-task=12 instead of 32, or check the code really runs in parallel.
+    - Memory efficiency is 15.0%: request --mem=12250M instead.</pre>
+<p class="footer">Generated by ClusterFlow 1.2.0. Nothing in this file was sent anywhere.</p>
+</body>
+</html>
