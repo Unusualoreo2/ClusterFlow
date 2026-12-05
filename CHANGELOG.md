@@ -5,6 +5,7 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- `--job ID[,ID...]`: analyse specific jobs straight from `sacct -j` (a `seff` that also gives advice); IDs are validated, and it cannot be combined with a file, `--days` or `--demo`.
 - Memory caveats on typical-job advice (`caveats` per profile; text report, `--fix-script` warnings, web page): a note when peak memory varied 2.5x or more between runs, or the latest runs use 1.3x more than the first (growing inputs). Only with 6+ runs and only when `--mem` advice is given. In the simulated pilot the growing-input job is flagged in 20 of 20 runs of the simulation; steady jobs are rarely flagged.
 
 ## [1.0.1] - 2026-12-05

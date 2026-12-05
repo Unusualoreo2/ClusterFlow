@@ -38,6 +38,7 @@ python3 clusterflow.py --all-users --split-by-user reports/   # admins: one HTML
 python3 clusterflow.py --days 30 --compare last_quarter.txt   # what improved since an earlier export
 python3 clusterflow.py --fix-script job.sh     # writes job.clusterflow.sh, right-sized from job.sh's past runs
 python3 clusterflow.py --check-script job.sh && sbatch job.sh   # check for mistakes first; exit 1 on errors
+python3 clusterflow.py --job 123456             # one job, like seff but with advice for next time (also 123456_7, or 1,2,3)
 python3 clusterflow.py --live                  # jobs running now: flag idle or stuck ones while they can be cancelled
 sacct -P ... | python3 clusterflow.py -
 ```

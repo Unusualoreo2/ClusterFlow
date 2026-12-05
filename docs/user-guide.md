@@ -115,6 +115,8 @@ The exit code is 1 when there is an error, so you can make it a habit: `python3 
 
 ## Jobs running now: `--live`
 
+`python3 clusterflow.py --job 123456` analyses just that job (several: `--job 123456,123457`; an array task: `--job 123456_7`), asking `sacct` for it directly, like `seff` but with advice for next time. It cannot be combined with a file, `--days` or `--demo`.
+
 `python3 clusterflow.py --live` looks at your running jobs (`squeue`, then `sacct` for what they asked for and `sstat` for what they have used so far). Jobs running for at least 10 minutes (`--live-after MIN`) get a verdict: almost no CPU use ("may be stuck", with the `scancel` command), CPUs mostly idle (with the core-hours that would still be wasted if it runs to its limit), or memory close to the limit. Add `--json` for machine-readable output; admins can add `--all-users`.
 
 ## Share or print a report: `--html`

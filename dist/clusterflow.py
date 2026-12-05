@@ -1893,8 +1893,13 @@ import math
 
 
 
-def sacct_command(days, all_users=False):
-    cmd = ["sacct", "-P", "--units=M", "-S", "now-%ddays" % days,
+JOB_IDS = re.compile(r"^[0-9]+(_[0-9]+)?(,[0-9]+(_[0-9]+)?)*$")
+
+
+def sacct_command(days, all_users=False, jobs=None):
+    """sacct for the last N days, or for specific jobs (--job): sacct ignores the default time window with -j."""
+    when = ["-j", jobs] if jobs else ["-S", "now-%ddays" % days]
+    cmd = ["sacct", "-P", "--units=M"] + when + [
             "--format=JobID,JobName,User,Partition,State,ExitCode,Submit,Eligible,Start,Elapsed,Timelimit,AllocCPUS,TotalCPU,ReqMem,MaxRSS,AllocTRES,TRESUsageInAve,TRESUsageInTot"]
     if all_users:
         cmd.append("-a")
@@ -1931,7 +1936,7 @@ def read_export_file(path):
 
 
 def read_input(args):
-    if args.file is not None and args.days is None:
+    if args.file is not None and args.days is None and not args.job:
         if args.file == "-":
             try:
                 return decode_export(sys.stdin.buffer.read(), "standard input")
@@ -1943,7 +1948,7 @@ def read_input(args):
             except FileNotFoundError:
                 fail("File not found: " + args.file)
     else:
-        cmd = sacct_command(args.days or 7, args.all_users)
+        cmd = sacct_command(args.days or 7, args.all_users, args.job)
         if shutil.which("sacct") is None:
             fail("sacct not found: run this on a Slurm login node, or pass an exported file.")
         result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
@@ -3323,6 +3328,7 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version="clusterflow " + VERSION)
     parser.add_argument("file", nargs="?", default=None, help="path to a sacct export, or '-' for stdin")
     parser.add_argument("--days", type=_int_at_least(1), metavar="N", help="ignore FILE and run sacct for the last N days (default when FILE is omitted: 7 days)")
+    parser.add_argument("--job", metavar="ID", help="analyse just this job (or comma-separated jobs, array tasks as 123_4): a seff that also gives advice")
     parser.add_argument("--all-users", action="store_true", help="add '-a' to sacct (admins)")
     parser.add_argument("--top", type=_int_at_least(0), default=5, metavar="N", help="how many jobs to list (default 5)")
     parser.add_argument("--json", action="store_true", help="print the full analysis as JSON instead of the text report")
@@ -3363,6 +3369,10 @@ def main(argv=None):
         fail("--split-by-user writes each user's own report: it cannot be combined with --anonymise")
     if args.demo and (args.file is not None or args.days is not None):
         fail("--demo uses built-in sample data: do not also give a file or --days")
+    if args.job and (args.file is not None or args.days is not None or args.demo):
+        fail("--job asks sacct for those jobs itself: do not also give a file, --days or --demo")
+    if args.job and not JOB_IDS.match(args.job):
+        fail("--job takes job IDs such as 123456, 123456_7 or 123456,123457 (got '%s')" % args.job)
     overrides = {}
     if args.config:
         try:
