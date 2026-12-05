@@ -4,6 +4,8 @@ All notable changes to ClusterFlow. Newest first. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-05
+
 ### Added
 - `tools/simulate_pilot.py` (and `tests/test_simulated_pilot.py`): simulated researchers with known true usage; advice built from their history is checked against their future runs. 20 seeds, 9 personas: advice would have broken about 0.3% of future runs (heavy-tailed memory is the weak spot, as expected); well-sized jobs get no change advice.
 
