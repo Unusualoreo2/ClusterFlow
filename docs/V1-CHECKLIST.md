@@ -20,7 +20,7 @@ State on 5 Dec 2026, at v1.0. Remaining items 1 (full Windows run) and 5 (releas
 ## Remaining
 
 1. **Full test run on the Windows PC**, including what the laptop skips: the 2 speed tests (`tests/test_performance.py`), Docker, real Python 3.6.8 / 3.8.10 and the Node.js web CSV tests. All must pass.
-2. **GitHub CI.** Run `gh auth refresh -h github.com -s workflow`, then move `tools/ci/tests.yml` to `.github/workflows/` (steps in `tools/ci/README.md`). Not before the permission is granted, or every auto-push is rejected.
+2. **GitHub CI: done (5 Dec 2026).** `.github/workflows/tests.yml` runs on every push (Python 3.12 full suite, Python 3.8 cluster tool); green on 12a893d.
 3. **Pilot with real Kelvin2 users.** So far only our own sample jobs have been analysed live. Follow `docs/pilot-guide.md`; collect whether the advice was understood and safe to follow.
 4. **Re-check typical-job memory and CPU advice on NREL 2026 data** (data.nlr.gov submission 295, Eagle with `cpu_eff` and `max_mem_eff`) when the site is back (503 on 30 Nov 2026). Memory and CPU rules are so far checked only on IN2P3, which has no job names ("same job" was approximated by user + identical request).
 5. **Release:** set `VERSION = "1.0"` in `backend/clusterflow_cli.py` and the Version line in `docs/HANDOFF.md` together (a test checks they match), add a `[1.0]` section to `CHANGELOG.md`, rebuild `dist/clusterflow.py`, tag the commit.
